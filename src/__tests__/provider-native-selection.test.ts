@@ -211,6 +211,53 @@ describe('native selection host role mirrors', () => {
   });
 });
 
+describe('root cascade adoption without the preload relay', () => {
+  const remoteSession = 'remote-root-session';
+  it('adopts the request selector for a root cascade and persists a chat mirror', () => {
+    const choice = selected();
+    expect(host.provenance({ cascade_id: remoteSession }, [choice.modelId])).toBeUndefined();
+    expect(host.adoptRootSelection({ cascade_id: remoteSession }, [choice.modelId]))
+      .toEqual({ sessionId: remoteSession, role: 'chat' });
+    const state = runtime.sessions.load(remoteSession);
+    expect(state?.selections.chat).toMatchObject({ modelRecordId: REASONER.toLowerCase(), effort: 'high' });
+    // The adopted mirror is then usable by the ordinary provenance path.
+    expect(host.provenance({ cascade_id: remoteSession }, [choice.modelId]))
+      .toMatchObject({ sessionId: remoteSession, role: 'chat' });
+  });
+
+  it('treats a matching root_cascade_id or parent_cascade_id as still root, but a different one as a descendant', () => {
+    const choice = selected();
+    expect(host.adoptRootSelection({ cascade_id: remoteSession, root_cascade_id: remoteSession }, [choice.modelId]))
+      .toEqual({ sessionId: remoteSession, role: 'chat' });
+    expect(host.adoptRootSelection({ cascade_id: 'child-session', root_cascade_id: remoteSession }, [choice.modelId]))
+      .toBeUndefined();
+    expect(host.adoptRootSelection({ cascade_id: 'child-session', parent_cascade_id: remoteSession }, [choice.modelId]))
+      .toBeUndefined();
+    expect(runtime.sessions.load('child-session')).toBeNull();
+  });
+
+  it('updates the mirror when the same root cascade selects a different custom model', () => {
+    const first = selected(REASONER, 'high');
+    host.adoptRootSelection({ cascade_id: remoteSession }, [first.modelId]);
+    runtime.sessions.load(remoteSession);
+    const plain = selected(PLAIN, undefined);
+    expect(host.adoptRootSelection({ cascade_id: remoteSession }, [plain.modelId]))
+      .toEqual({ sessionId: remoteSession, role: 'chat' });
+    const state = runtime.sessions.load(remoteSession);
+    expect(state?.selections.chat).toMatchObject({ modelRecordId: PLAIN.toLowerCase() });
+    expect(state?.selections.chat?.effort).toBeUndefined();
+  });
+
+  it('ignores native selectors, unknown selectors and prepared sessions', () => {
+    expect(host.adoptRootSelection({ cascade_id: remoteSession }, [official.modelId, official.value])).toBeUndefined();
+    expect(host.adoptRootSelection({ cascade_id: remoteSession }, [`custom-${UNKNOWN}-high`])).toBeUndefined();
+    expect(host.adoptRootSelection({}, [selected().modelId])).toBeUndefined();
+    expect(runtime.sessions.load(remoteSession)).toBeNull();
+    host.record(prepared(selected(), remoteSession));
+    expect(host.adoptRootSelection({ cascade_id: remoteSession }, [selected(PLAIN, undefined).modelId])).toBeUndefined();
+  });
+});
+
 describe('witnessed side-question preparation', () => {
   const sideQuestion = (choice = selected(), cascadeId = 'side-session'): NativeSelectionEvent => ({
     kind: 'side-question-prepared', cascadeId, inherited: false, selection: choice, configuredModel: choice.value as number,

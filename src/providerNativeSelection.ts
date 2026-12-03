@@ -267,6 +267,47 @@ export class ProviderNativeSelectionHost {
     return { sessionId: id, role: selectedRole as SessionModelRole, ...(bound.target ? {} : { explicitlySelectedNative: true }) };
   }
 
+  /**
+   * Remote Control and other frontends never run the local preload relay, so a root cascade has no
+   * prepared witness. The request's own selector is still authoritative for that cascade, because a
+   * root request has no ancestor to inherit a model from. Child requests keep failing closed.
+   */
+  adoptRootSelection(labels: unknown, selectors: unknown[]): GenerationProvenance | undefined {
+    if (!this.runtime.enabled() || !object(labels)) return undefined;
+    const cascadeId = text(labels.cascade_id, true);
+    if (!cascadeId) return undefined;
+    const root = text(labels.root_cascade_id, true), parent = text(labels.parent_cascade_id, true);
+    // Ancestor labels prove the request is not a root turn; such a model may be inherited config.
+    if ((root !== undefined && root !== cascadeId) || (parent !== undefined && parent !== cascadeId)) return undefined;
+    if (this.prepared.has(cascadeId)) return undefined;
+    try {
+      const catalog = this.runtime.nativeCatalog(), config = this.runtime.config.reload().config;
+      const state = this.runtime.sessions.load(cascadeId), registry = this.registry();
+      let chosen: BoundSelection | undefined;
+      for (const selector of selectors) {
+        if (typeof selector !== 'string' || !selector) continue;
+        if (!resolveProviderNativeVariant(catalog, selector)) continue;
+        const bound = this.bind({ value: selector }, catalog, config, state, registry);
+        if (bound.target) { chosen = bound; break; }
+      }
+      if (!chosen?.target) return undefined;
+      const next: SessionModelState = state ? clone(state)
+        : { schemaVersion: 1, sessionId: cascadeId, revision: 'new', selections: {} };
+      const entries = Object.entries(next.selections) as [SessionModelRole, SessionModelSnapshot][];
+      const existing = entries.find(([, saved]) => sameTarget(saved, chosen!.target!));
+      const role: SessionModelRole = existing ? existing[0] : 'chat';
+      if (!existing) {
+        next.selections[role] = captureModelSelection(config, chosen.target);
+        this.runtime.sessions.save(next, state?.revision ?? null);
+      }
+      return { sessionId: cascadeId, role };
+    } catch (error) {
+      if (error instanceof ProviderNativeSelectionError) throw error;
+      throw new ProviderNativeSelectionError('storage-failed',
+        'The native session selection could not be persisted; retry after resolving the session/configuration conflict.');
+    }
+  }
+
   /** A renderer's lifetime does not own durable custom mirrors. It only owns its uncommitted intentions and witnesses. */
   releaseScope(scopeId: string): void {
     text(scopeId);

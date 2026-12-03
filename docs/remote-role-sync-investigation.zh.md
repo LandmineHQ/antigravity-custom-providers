@@ -79,9 +79,39 @@ http_helpers.go:108] UseAICodeMendel routing switch changed: false -> true
 
 自动化验证：TypeScript 构建通过；`orchestrator-roles.test.ts` 14 项通过（新增 4 项覆盖布尔、snake_case、字符串、缺失与「未新增不固定」）；完整回归 85 个测试文件、2368 项通过、0 失败、3 项跳过；本地 mock provider smoke 通过。
 
+## 远程生成被 503 拦下：根会话采用（2026-12-03）
+
+菜单显示正常后进行真实生成，语言服务器日志报：
+
+```text
+Run: attempt 2 failed (transport error (Unavailable, HTTP 503): Native session selection was not acknowledged. ...)
+```
+
+原因不是路由失败：`runtime.resolve` 已把 `custom-73a58981…-max` 解析为自定义模型，但原校验要求先有“本机 preload 已确认该选择”的见证。官方 Remote Control 页面不运行本机 preload 中继，选择只存在于远端页面与 LS，因此永远拿不到该见证。
+
+修复位于 [`src/providerNativeSelection.ts`](../src/providerNativeSelection.ts) 的 `adoptRootSelection`，由 [`src/proxy.ts`](../src/proxy.ts) 在缺少见证时调用：
+
+- 仅对**根 cascade**生效：`cascade_id` 存在，且 `root_cascade_id`／`parent_cascade_id` 缺失或等于 `cascade_id`。根会话没有上级可继承模型，请求自身的 selector 即该会话的选择。
+- 只采用能解析为已发布自定义变体的字符串 selector；官方模型、未知选择、已准备会话都返回 `undefined`，维持原行为。
+- 采用时按 CAS 写入 `chat` 镜像；若镜像已有等价目标则复用其角色，不重复写入。写入失败转为 `storage-failed`，不静默放行。
+- **子会话仍然失败关闭**：带不同 `root_cascade_id`／`parent_cascade_id` 的请求不会被采用，也不会借用父会话镜像，错误信息明确说明是子请求继承。
+- 与之无关的辅助请求仍走内部路由，不进入这条路径。
+
+实机结果（同一会话，Kimi 作为 Orchestrator，模型 `custom-73a58981…-max`）：
+
+| 轮次 | 代理日志 | 结果 |
+|---|---|---|
+| 第 1 轮 | `Intercepting Cloud Code generation for custom model: custom-73a58981…-max => Kimi K3.1 Pro` | 远程页面回复 `OK`；首轮建立镜像 |
+| 第 2 轮 | 同样拦截，无 503 | 再次回复 `OK`；走持久化镜像 |
+
+全程未出现 `not acknowledged`，远程源码与 LS 二进制未修改。
+
+自动化验证：`provider-native-selection.test.ts` 新增 4 项（根会话采用并持久化、祖先标识判定、改选更新镜像、忽略官方/未知/已准备会话），`provider-proxy-integration.test.ts` 改为“根会话成功 + 后代 503”的端到端断言。
+
 ## 剩余边界
 
 - 该修复把启用自定义角色时的实验来源固定为 Cloud Code，因此不会同时使用 AICode 网关的实验配置；两者结构相同，本次 Cloud Code 返回的条目更多，但长期差异未经厂商确认。
 - 只在 LS 下一次拉取实验配置后生效；LS 轮询间隔为五分钟，重启或重载页面会更快。
-- 已确认菜单显示；**从该菜单选择自定义模型并实际完成一次生成**尚未实机验证。
-- Remote Control 的同页管理界面（增删 provider、映射编辑）仍未实现；本修复只解决角色名单同步。
+- 远程根会话的显示与生成均已实机验证；子会话（worker／battle／fork 等）仍按既有边界失败关闭，不会借用父会话镜像。
+- 远程页面改选模型后会更新该会话镜像；同一会话的多角色（Orchestrator + Executor）在远端只以实际请求到的 selector 逐个建立镜像，尚未验证远端同时使用两个不同自定义角色的场景。
+- Remote Control 的同页管理界面（增删 provider、映射编辑）仍未实现；本修复只解决角色名单同步与远程生成放行。

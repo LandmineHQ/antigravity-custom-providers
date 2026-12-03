@@ -258,17 +258,36 @@ describe('production proxy to local API mocks', () => {
     expect(runtime.sessions.load('parent-session')).toEqual(parent);
   });
 
-  it('blocks a native custom request until its prepared selection is acknowledged', async () => {
-    const upstream = await listen((_req, res) => { res.end('{}'); }); upstreams.push(upstream);
+  it('adopts a root cascade selector for Remote Control and still refuses descendant inheritance', async () => {
+    const upstream = await listen((_req, res) => {
+      res.setHeader('content-type', 'application/json');
+      res.end(JSON.stringify({ choices: [{ message: { content: 'remote-root-ok' }, finish_reason: 'stop' }] }));
+    });
+    upstreams.push(upstream);
     writeConfig(directory, config(`${upstream.url}/v1`));
     runtime = providerRuntimeModule.getProviderRuntime(directory, codec);
     const high = runtime.nativeCatalog().variants.find((item) => item.modelRecordId === MODEL && item.effort === 'high')!;
     proxy = loadProductionProxy();
     const port = await proxy.startProxy({ dataDirectory: directory, port: 50995, allowLanguageServerRouting: false });
-    const result = await requestJson(`http://127.0.0.1:${port}/v1internal:generateContent`, { model: high.catalogId,
-      request: { labels: { cascade_id: 'unacknowledged-session' }, contents: [{ role: 'user', parts: [{ text: 'local fixture' }] }] } });
-    expect(result.status).toBe(503); expect(JSON.stringify(result.json)).toContain('not acknowledged');
-    expect(upstream.requests).toHaveLength(0);
+    const generate = (cascadeId: string, rootCascadeId?: string) =>
+      requestJson(`http://127.0.0.1:${port}/v1internal:generateContent`, { model: high.catalogId, requestType: 'agent',
+        request: { labels: { cascade_id: cascadeId, ...(rootCascadeId ? { root_cascade_id: rootCascadeId } : {}) },
+          contents: [{ role: 'user', parts: [{ text: 'remote fixture' }] }] } });
+
+    // Remote Control never runs the local preload relay, so a root turn adopts its own selector.
+    const root = await generate('remote-root-session');
+    expect(root.status).toBe(200);
+    expect(JSON.stringify(root.json)).toContain('remote-root-ok');
+    expect(upstream.requests[0].body).toMatchObject({ model: 'fixture-model', reasoning_effort: 'wire-high' });
+    expect(runtime.sessions.load('remote-root-session')?.selections.chat?.modelRecordId?.toLowerCase())
+      .toBe(MODEL.toLowerCase());
+
+    // A descendant request still cannot borrow the ancestor mirror.
+    const child = await generate('remote-child-session', 'remote-root-session');
+    expect(child.status).toBe(503);
+    // The descendant is refused with an explicit inherited/child reason, never the ancestor mirror.
+    expect(JSON.stringify(child.json)).toMatch(/child request|inherited a custom model/i);
+    expect(upstream.requests).toHaveLength(1);
   });
 
   it('dispatches the YAML-selected OpenAI Chat model over the real proxy transport', async () => {

@@ -144,17 +144,35 @@ function providerGenerationModel(selectors, body) {
             typeof body?.request_type === 'string' ? body.request_type : undefined;
         const internal = require('./providerRuntime').isKnownInternalRequestType(requestType);
         const selections = require('./providerNativeSelection').getProviderNativeSelectionHost(runtime);
-        const provenance = internal ? undefined : selections.provenance(labels, selectors);
-        const resolution = runtime.resolve(selectors, { ...provenance, requestType });
+        let provenance = internal ? undefined : selections.provenance(labels, selectors);
+        let resolution = runtime.resolve(selectors, { ...provenance, requestType });
+        if (!internal && !provenance) {
+            // Remote Control has no local preload witness. A root cascade may adopt its own selector;
+            // descendant cascades keep failing closed instead of borrowing an ancestor mirror.
+            const adopted = selections.adoptRootSelection(labels, selectors);
+            if (adopted) {
+                provenance = adopted;
+                resolution = runtime.resolve(selectors, { ...adopted, requestType });
+            }
+        }
         // Native custom conversations must complete their host persistence acknowledgement first.
         // Ad-hoc API calls without native cascade metadata remain supported.
         if (!internal && !provenance && resolution.kind === 'custom' && labels && typeof labels === 'object' &&
-            typeof labels.cascade_id === 'string')
-            throw new NativeModelRedirectError('Native session selection was not acknowledged. Reload the native page and reselect the model before generating.');
+            typeof labels.cascade_id === 'string') {
+            const ancestor = labels.parent_cascade_id ?? labels.root_cascade_id;
+            throw new NativeModelRedirectError(typeof ancestor === 'string'
+                ? 'This descendant request inherited a custom model without a witnessed selection; select the model in this conversation before generating.'
+                : 'Native session selection was not acknowledged. Reload the native page and reselect the model before generating.');
+        }
         return resolution.kind === 'custom' ? resolution.model : undefined;
     }
     catch (error) {
-        throw new NativeModelRedirectError(error instanceof Error ? error.message : 'Provider configuration is unavailable.');
+        // Errors raised across a VM or module boundary are not always `instanceof Error`.
+        const message = error instanceof Error ? error.message
+            : error && typeof error === 'object' && typeof error.message === 'string'
+                ? String(error.message)
+                : 'Provider configuration is unavailable.';
+        throw new NativeModelRedirectError(message);
     }
 }
 function modelIdentities(models, upstream) {
