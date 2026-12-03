@@ -136,6 +136,21 @@ describe('provider runtime/native selection integration', () => {
     expect(runtime.enabled()).toBe(true);
   });
 
+  it('hands the transport credentialed models for a routed subagent request', async () => {
+    writeConfig(directory, config('http://127.0.0.1:1/v1'));
+    runtime = providerRuntimeModule.getProviderRuntime(directory, codec);
+    runtime.credentials.update(PROVIDER, { apiKey: 'dispatch-key' });
+    proxy = loadProductionProxy();
+    await proxy.startProxy({ dataDirectory: directory, port: 50997, allowLanguageServerRouting: false });
+    // A subagent route makes the transport swap in one of these, so they must carry the key.
+    const catalog = proxy.loadCustomModels();
+    expect(catalog.length).toBeGreaterThan(0);
+    expect(catalog.every((model) => !model.apiKey)).toBe(true);
+    const dispatch = proxy.loadDispatchModels();
+    expect(dispatch.length).toBe(catalog.length);
+    expect(dispatch.every((model) => model.apiKey === 'dispatch-key')).toBe(true);
+  });
+
   it('returns 503-class routing errors for disabled or stale-effort selections without a different-model fallback', () => {
     writeConfig(directory, config('http://127.0.0.1:1/v1')); runtime = new ProviderRuntime(directory, codec);
     const selected = runtime.nativeCatalog().variants.find((item) => item.modelRecordId === MODEL && item.effort === 'high')!;

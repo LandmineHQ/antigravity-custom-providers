@@ -436,6 +436,16 @@ const checkedConfigBackups = new Set<string>();
 
 // ─── Model Loading ────────────────────────────────────────────────────────
 
+/**
+ * Catalog models for dispatch. `models()` omits secrets because the enumerated catalog is handed to
+ * the native client, but the transport can swap in one of these for a routed subagent request, so a
+ * dispatch list must carry the provider key.
+ */
+export function loadDispatchModels(): CustomModel[] {
+  const runtime = providerRuntime();
+  return runtime ? loadCustomModels().map((model) => runtime.withCredentials(model)) : loadCustomModels();
+}
+
 export function loadCustomModels(): CustomModel[] {
   const runtime = providerRuntime();
   if (runtime) return runtime.models();
@@ -1205,7 +1215,7 @@ function handleCustomModelRequest(
     authenticated,
     body as import('./proxy/requestOptions').GeminiBody,
     isStream,
-    loadCustomModels(),
+    loadDispatchModels(),
     cloudEnvelope,
   );
 }

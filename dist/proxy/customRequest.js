@@ -213,6 +213,10 @@ function waitForDrain(res) {
 }
 /** Retry only the selected model, and never replay after any model output was received. */
 async function runCustomModelRequest(res, primary, originalBody, isStream, allModels, cloudEnvelope = true, kind = 'request') {
+    // A keyless provider dispatch only ever becomes an opaque 401 upstream, so surface it once here.
+    if (!primary.apiKey && !primary.allowUnauthorized && !primary.rawUrl
+        && !(primary.googleAccounts && primary.googleAccounts.length))
+        process.stderr.write(`[Proxy] Provider dispatch without credentials: ${primary.name} provider=${primary.providerRecordId}\n`);
     const resolveSubagent = (selector) => (0, subagentModels_1.resolveConfiguredSubagentModel)(allModels, selector)?.name;
     let prepared;
     try {

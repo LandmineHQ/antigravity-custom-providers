@@ -117,13 +117,22 @@ Kimi 可正常生成后，Orchestrator 模式仍报错。实测确认两条独�
 
 实机结果：显式指定执行者模型的子代理可正常计算并回报；`inherit`（继承父模型）路径仍会在上游鉴权处失败，见下节。
 
-## 未解决：子代理 inherit 路径缺少凭据
+## 已解决：子代理 inherit 路径缺少凭据
 
-`inherit` 子代理请求被正确拦截并路由到 DeepSeek，但上游返回 `invalid_api_key`。已在本地验证：同一 provider（`c5a549d3…`）的普通生成与直连探针均返回 200，凭据文件中也存在该 provider 的条目。调用栈显示请求经 `handleCustomModelRequest` 进入传输层，模型名为 `models/record-9d20a327…-max`，而该次派发的模型对象 `apiKey` 为空。
+`inherit` 子代理请求被正确拦截并路由到 DeepSeek，但上游返回 `invalid_api_key`。根因在传输层：
 
-已实施但未闭环的改动：`ProviderRuntime.withCredentials` 在派发前按 provider 记录补回凭据，`handleCustomModelRequest` 调用它；单元测试覆盖“目录模型无密钥、派发副本有密钥”。实机仍复现，说明该路径取到的模型对象与被补凭据的对象不是同一份，尚未定位到具体分叉。
+```ts
+// customRequest.ts
+if (prepared.modelName) primary = resolveConfiguredSubagentModel(allModels, prepared.modelName)!;
+```
 
-下一步：在 `withCredentials` 内针对该 model record 打印命中/未命中，或在派发前直接以 `modelRecordId` 重新解析而非复用传入对象。
+带子代理路由标记的请求会被替换成 `allModels` 中的模型，而 `allModels` 由 `loadCustomModels()` 提供。自 YAML 模式起，`loadCustomModels()` 返回的是**目录模型**（`runtime.models()`），为把目录安全地交给原生客户端，这些对象**刻意不带凭据**。于是派发时 `apiKey` 为空，请求没有 Authorization 头，网关回 `invalid_api_key`。
+
+之前无法定位，是因为补凭据发生在 `handleCustomModelRequest`（替换之前的对象上），而替换发生在 `runCustomModelRequest` 内部，两者不是同一份对象；同时 `providerRuntime()` 早退分支让该路径没有任何日志。
+
+修复：新增 `loadDispatchModels()`，把目录模型逐一带上 provider 凭据，作为传输层的 `allModels`；MCP 委派（`createModelDelegation`）同样改用该列表，因为它也会直接用目录模型派发。传输层另加一条“无凭据派发”告警，避免同类问题再次退化成上游 401。
+
+实机验证：同一会话用 `inherit` 启动子代理，返回 `9+9=18（subagent …, Model: inherit）`，日志无 401、无无凭据派发告警；此前该路径连续四次失败。
 
 ## 剩余边界
 

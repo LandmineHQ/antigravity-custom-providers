@@ -65,6 +65,12 @@ export interface ProxyStartOptions {
 export declare function setLanguageServerPortResolver(resolve: () => number | undefined): void;
 /** YAML catalogs are injected before LS conversion, so its authenticated native RPC remains untouched. */
 export declare function isProviderConfigurationActive(): boolean;
+/**
+ * Catalog models for dispatch. `models()` omits secrets because the enumerated catalog is handed to
+ * the native client, but the transport can swap in one of these for a routed subagent request, so a
+ * dispatch list must carry the provider key.
+ */
+export declare function loadDispatchModels(): CustomModel[];
 export declare function loadCustomModels(): CustomModel[];
 export declare function startProxy(options?: ProxyStartOptions): Promise<number>;
 export declare function stopProxy(): Promise<void>;

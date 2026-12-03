@@ -43,6 +43,7 @@ var __importDefault = (this && this.__importDefault) || function (mod) {
 Object.defineProperty(exports, "__esModule", { value: true });
 exports.setLanguageServerPortResolver = setLanguageServerPortResolver;
 exports.isProviderConfigurationActive = isProviderConfigurationActive;
+exports.loadDispatchModels = loadDispatchModels;
 exports.loadCustomModels = loadCustomModels;
 exports.startProxy = startProxy;
 exports.stopProxy = stopProxy;
@@ -349,6 +350,15 @@ function getAdvertisedModelCapabilities(model) {
 /** Configuration files whose leftover backup has already been looked at in this process. */
 const checkedConfigBackups = new Set();
 // ─── Model Loading ────────────────────────────────────────────────────────
+/**
+ * Catalog models for dispatch. `models()` omits secrets because the enumerated catalog is handed to
+ * the native client, but the transport can swap in one of these for a routed subagent request, so a
+ * dispatch list must carry the provider key.
+ */
+function loadDispatchModels() {
+    const runtime = providerRuntime();
+    return runtime ? loadCustomModels().map((model) => runtime.withCredentials(model)) : loadCustomModels();
+}
 function loadCustomModels() {
     const runtime = providerRuntime();
     if (runtime)
@@ -1041,7 +1051,7 @@ function handleCustomModelRequest(res, model, body, isStream, cloudEnvelope = tr
         return;
     // Subagent and other list-selected paths hand over a catalog model, which carries no secret.
     const authenticated = providerRuntime()?.withCredentials(model) ?? model;
-    void (0, customRequest_1.runCustomModelRequest)(res, authenticated, body, isStream, loadCustomModels(), cloudEnvelope);
+    void (0, customRequest_1.runCustomModelRequest)(res, authenticated, body, isStream, loadDispatchModels(), cloudEnvelope);
 }
 function readVarint(buf, offset) {
     let result = 0;

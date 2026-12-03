@@ -8,7 +8,7 @@ import * as codec from './cryptoStore';
 import { createModelManager } from './modelManagement';
 import { createModelActions } from './modelActions';
 import { createProviderManagement } from './providerManagement';
-import { startProxy, stopProxy, loadCustomModels } from './proxy';
+import { startProxy, stopProxy, loadDispatchModels } from './proxy';
 import { createModelDelegation } from './modelDelegation';
 
 export interface ServiceOptions {
@@ -126,7 +126,7 @@ export async function startStandaloneService(
     await stopProxy();
   };
   const actions = createModelActions(manager, providers.actions());
-  const handleDelegation = createModelDelegation(loadCustomModels);
+  const handleDelegation = createModelDelegation(loadDispatchModels);
   // "proxy:start -- --open" puts this on the browser command line instead of the token.
   let handoff: { code: string; expires: number } | undefined;
   const readAugmentation = (name: string) => {

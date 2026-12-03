@@ -198,6 +198,12 @@ export async function runCustomModelRequest(
   cloudEnvelope = true,
   kind: 'request' | 'generation-test' = 'request',
 ): Promise<void> {
+  // A keyless provider dispatch only ever becomes an opaque 401 upstream, so surface it once here.
+  if (!primary.apiKey && !primary.allowUnauthorized && !primary.rawUrl
+    && !(primary.googleAccounts && primary.googleAccounts.length))
+    process.stderr.write(
+      `[Proxy] Provider dispatch without credentials: ${primary.name} provider=${primary.providerRecordId}\n`,
+    );
   const resolveSubagent = (selector: string) => resolveConfiguredSubagentModel(allModels, selector)?.name;
   let prepared: ReturnType<typeof subagentRouting.prepareRequest>;
   try {
