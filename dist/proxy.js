@@ -657,19 +657,18 @@ function forwardCloudCodeExperiments(req, res, body, targetUrl, roleIds) {
                 try {
                     const parsed = JSON.parse(rawBody.toString('utf8'));
                     const merged = (0, modelCatalog_1.mergeOrchestratorModelRoles)(parsed, roleIds);
-                    const roleFlag = Array.isArray(parsed?.flags)
-                        ? parsed.flags.find((entry) => entry?.name === 'orchestrator-model-roles') : undefined;
-                    electron_log_1.default.info('[Proxy] Role flag synchronization diagnostic:', JSON.stringify({
-                        status: googleRes.statusCode, encoding: encoding || 'identity',
-                        rootKeys: parsed && typeof parsed === 'object' ? Object.keys(parsed).slice(0, 20) : [],
-                        flagsArray: Array.isArray(parsed?.flags), flagCount: Array.isArray(parsed?.flags) ? parsed.flags.length : 0,
-                        roleFlagKeys: roleFlag ? Object.keys(roleFlag) : [], changed: merged.changed,
-                        orchestrators: roleIds.orchestrators.length, executors: roleIds.executors.length,
-                    }));
                     if (merged.changed) {
                         outBody = Buffer.from(JSON.stringify(merged.payload), 'utf8');
                         delete resHeaders['content-encoding'];
                         resHeaders['content-length'] = String(outBody.length);
+                        electron_log_1.default.info(`[Proxy] Orchestrator/Executor roles merged: +${roleIds.orchestrators.length} orchestrators, ` +
+                            `+${roleIds.executors.length} executors; Cloud Code Mendel source ` +
+                            (merged.routingPinned ? 'pinned (use-aicode-mendel=false).' : 'not pinned (AICode switch absent).'));
+                    }
+                    else if (roleIds.orchestrators.length || roleIds.executors.length) {
+                        // Silence here used to hide an unusable upstream shape; keep the failure visible.
+                        electron_log_1.default.warn('[Proxy] listExperiments response could not receive custom Orchestrator/Executor roles; ' +
+                            'custom models will stay out of the native role menus until this is resolved.');
                     }
                 }
                 catch {

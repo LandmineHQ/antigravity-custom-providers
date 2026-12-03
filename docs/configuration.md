@@ -201,9 +201,11 @@ Custom models are off by default for Antigravity's native **Orchestrator Model**
 
 When at least one enabled model opts in, the local proxy intercepts `/v1internal:listExperiments` on the existing Cloud Code boundary (using the same account route as `/v1internal:fetchAvailableModels`) and appends only the opted-in models' catalog IDs to the `orchestrator-model-roles` experiment flag without modifying any other flag, ordering, or account routing. When no enabled model opts in, `/v1internal:listExperiments` is forwarded unchanged.
 
-**AICode-routed accounts:** Accounts that Google routes to AICode fetch experiment flags directly from `aicode.googleapis.com` rather than the Cloud Code endpoint, so the native Orchestrator and Executor dropdowns will not list custom models on those accounts.
+**AICode-routed accounts:** Google can switch an account's Mendel source from Cloud Code to `aicode.googleapis.com`, which the local proxy cannot reach. When custom roles are actually added, the proxy therefore sets the `use-aicode-mendel` experiment flag to `false` in that same intercepted response so the language server keeps using the Cloud Code Mendel source this proxy can modify. Only that single flag changes; every other flag, the account route, and the license/quota flow stay untouched. When no custom role is opted in, or the flag is absent, the response is forwarded unchanged.
 
-Status: on standalone 2.36.0 with an AICode-routed account, saving `nativeRoles` and the proxy intercepting `listExperiments` were confirmed. That the dropdowns list the model and route a turn to it on a Cloud Code-routed account has not been checked live yet; please report the result.
+This pinning means the account's experiment flags come from Cloud Code rather than the AICode gateway while custom roles are active. Both sources return the same experiment shape, and the Cloud Code response observed in this repository's testing carried the larger flag set (707 versus 507 entries).
+
+Status: on standalone 2.37.0 with an AICode-routed account, saving `nativeRoles` made the models appear in both the local and the **Remote Control** Orchestrator dropdown; that was verified live. Routing a turn to a model picked from that dropdown has not been checked live yet; please report the result.
 
 ## Compaction threshold
 

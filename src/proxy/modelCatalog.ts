@@ -86,13 +86,52 @@ export interface OrchestratorRoleIds {
 }
 
 /**
+ * Experiment flag that moves the language server's Mendel source from Cloud Code
+ * (`/v1internal:listExperiments`, which this proxy can modify) to the AICode gateway
+ * (which it cannot reach). Only the value of this one flag is normalized.
+ */
+const AICODE_MENDEL_FLAG = 'use-aicode-mendel';
+
+/**
+ * Force `use-aicode-mendel` to false when it is present in boolean or boolean-string form.
+ * Returns the rewired flag list and whether the routing was actually pinned.
+ */
+function pinCloudCodeMendelSource(flags: unknown[]): { flags: unknown[]; pinned: boolean } {
+  const index = flags.findIndex(
+    (entry) => Boolean(entry) && typeof entry === 'object' && !Array.isArray(entry) &&
+      (entry as Record<string, unknown>).name === AICODE_MENDEL_FLAG,
+  );
+  if (index < 0) return { flags, pinned: false };
+  const flag = flags[index] as Record<string, unknown>;
+  if (typeof flag.boolValue === 'boolean') {
+    if (!flag.boolValue) return { flags, pinned: true };
+    return { flags: flags.map((entry, at) => (at === index ? { ...flag, boolValue: false } : entry)), pinned: true };
+  }
+  if (typeof flag.bool_value === 'boolean') {
+    if (!flag.bool_value) return { flags, pinned: true };
+    return { flags: flags.map((entry, at) => (at === index ? { ...flag, bool_value: false } : entry)), pinned: true };
+  }
+  const stringKey = typeof flag.stringValue === 'string'
+    ? 'stringValue'
+    : typeof flag.string_value === 'string' ? 'string_value' : null;
+  if (!stringKey) return { flags, pinned: false };
+  const value = String(flag[stringKey]).trim().toLowerCase();
+  if (value === 'false') return { flags, pinned: true };
+  if (value !== 'true') return { flags, pinned: false };
+  return { flags: flags.map((entry, at) => (at === index ? { ...flag, [stringKey]: 'false' } : entry)), pinned: true };
+}
+
+/**
  * Append opted-in custom catalog IDs to the `orchestrator-model-roles` flag in a
  * Cloud Code `ListExperimentsResponse` without touching any other flag or order.
+ *
+ * The AICode Mendel switch is pinned to Cloud Code only when custom roles are actually
+ * added, so the remote frontend keeps receiving the merged roles through GetMendelFlags.
  */
 export function mergeOrchestratorModelRoles(
   upstream: unknown,
   roles: OrchestratorRoleIds,
-): { changed: boolean; payload: unknown } {
+): { changed: boolean; payload: unknown; routingPinned?: boolean } {
   if (!roles.orchestrators.length && !roles.executors.length) return { changed: false, payload: upstream };
   if (!upstream || typeof upstream !== 'object' || Array.isArray(upstream)) {
     return { changed: false, payload: upstream };
@@ -157,12 +196,12 @@ export function mergeOrchestratorModelRoles(
       executors: executors.next,
     }),
   };
+  const roleFlags = root.flags.map((entry, index) => (index === flagIndex ? updatedFlag : entry));
+  const routing = pinCloudCodeMendelSource(roleFlags);
   return {
     changed: true,
-    payload: {
-      ...root,
-      flags: root.flags.map((entry, index) => (index === flagIndex ? updatedFlag : entry)),
-    },
+    routingPinned: routing.pinned,
+    payload: { ...root, flags: routing.flags },
   };
 }
 

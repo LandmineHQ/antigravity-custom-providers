@@ -112,8 +112,8 @@
 
 - **Remote Control 同页管理未实现。** 只读复核确认：本机 `--web_bundle_path` 注入只用于 local native launches；官方入口按 `companionOrigin/r/{instanceId}` 打开远程页面，已有 MessagePort／WebRTC 分帧与取消契约，但未发现加载 addon 管理资源或注册 `storage:providers-*` 宿主动作的契约。继续实现需要两个明确接口：远程同页资源的加载／注入入口，以及该页面经既有认证通道调用管理动作的真实 handler 与 schema。本地 loopback 页面、Desktop IPC 和 MCP App 均不能作为这一要求的替代品。
 - **普通未知子 cascade 的角色绑定仍未覆盖。** worker／executor／battle／fork 尚无确证的同代 child selector／effort／role 关联；不能证明角色的自定义模型请求在上游调用前明确拒绝，不能从父／root 镜像或 `subagent_type` 猜测。SIDE_QUESTION 两个已证实边界和普通主发送边界不能代表所有原生生成入口。
-- 主动目录刷新、角色标记更新及新增 SIDE_QUESTION 边界尚未经过实际 Antigravity／Remote Control 验收。补丁锚点在真实安装版 bundle 上仅做内存变换和静态解析；模拟 service/store 测试不等于真实 RPC 成功。
-- 本次没有部署，没有停止／重启真实 Antigravity，没有读取或迁移真实用户模型配置。完整目标仍不能标为全部完成。
+- 新增 SIDE_QUESTION 边界与「从 Orchestrator 菜单选自定义模型后实际完成一次生成」尚未经过实机验收。主动目录刷新、本机角色标记更新与 Remote Control 的 Orchestrator／Executor 名单同步已完成实机验证，见[原生刷新记录](native-model-refresh.zh.md)和[远程角色同步调查](remote-role-sync-investigation.zh.md)。
+- 部署与实机验证已按用户授权执行（本机补丁、重启、保存后刷新、远程角色菜单）；仍未读取或迁移真实用户模型配置，也未修改远程源码。完整目标仍不能标为全部完成，剩余项为 Remote Control 同页管理、普通子 cascade 角色绑定与上述生成验收。
 
 ### 补充契约调查（2026-12-02）
 

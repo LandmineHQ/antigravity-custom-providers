@@ -192,6 +192,8 @@ LS 最终角色配置 + 原生模型目录
 
 关键限制：这段逻辑只处理 Cloud Code 的 `listExperiments`。账号的实验配置可以转向 AICode，或最终由 LS 输出另一份缓存；目前没有覆盖所有最终实验数据源的一致性机制。已有[角色测试](../src/__tests__/orchestrator-roles.test.ts#L345)证明入口合并行为，不等于最终 UI 一定获得名单。
 
+> **2026-12-03 更新：** 上述缺口已在本机修复。代理在确实新增自定义角色时把 `use-aicode-mendel` 置为 `false`，将 Mendel 来源固定回可改写的 Cloud Code；本机与 Remote Control 的 Orchestrator 菜单均已实机确认显示自定义模型。见[远程角色同步调查](remote-role-sync-investigation.zh.md)。
+
 ## 6. 当前 proxy 路由怎样工作
 
 ### 6.1 两个主要生成入口

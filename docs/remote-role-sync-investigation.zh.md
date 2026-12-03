@@ -52,10 +52,36 @@ http_helpers.go:108] UseAICodeMendel routing switch changed: false -> true
 
 本机厂商 `mendelFlagSync` 是从 LS 读取四个布尔开关并同步到本地 app storage。前端开发者 flag override 也只接受 boolean，不能用它写入角色字符串。没有用这些接口虚构角色覆盖 RPC。
 
-## 当前状态与后续修复边界
+## 修复实现
 
-本轮完成原因定位，尚未修复 Remote 的 Orchestrator/Executor 角色显示。已部署的产品行为改动只有不含凭据的响应结构诊断；没有强制关闭 `use-aicode-mendel` 或替换官方整套实验配置。
+语言服务器没有暴露 Mendel 端点参数，厂商的 `mendelFlagSync` 与 `SetMendelFlagOverrides` 只接受布尔值，无法把角色字符串写入 LS；AICode 请求也不经过本地代理。因此唯一可由本机控制、且不修改远程源码或 LS 二进制的入口，是让 LS 继续使用代理可改写的 Cloud Code Mendel 源。
 
-真正的本地修复需要让自定义角色合并进入最终的 AICode/Mendel 供给或 LS 角色响应链，保留原有官方 flag、账号路由及远程源码。不能只重试普通模型刷新、本机角色 overlay 或要求远程多等几轮。
+实现位于 [`src/proxy/modelCatalog.ts`](../src/proxy/modelCatalog.ts) 的 `mergeOrchestratorModelRoles`：
 
-不得将本次原因定位、Cloud Code 合并成功或本地列表正常，记作 Remote 角色同步实机验收通过。
+- 仅在确实向 `orchestrator-model-roles` 新增了自定义 family 时，才改写 `use-aicode-mendel`。
+- 支持的原始形态为 `boolValue`、`bool_value` 布尔，以及取值为 `"true"`/`"false"` 的 `stringValue`/`string_value`；已经是 `false` 时视为已固定，不做多余改动。
+- 该 flag 缺失或形态不可识别时不猜测：仍然合并角色，并返回 `routingPinned: false`，由代理记录警告。
+- 保持原有数组顺序、其它 flag、请求路由与原始响应对象不可变；没有新增角色时完全不改写。
+- `src/proxy.ts` 把过去的静默失败改为可见日志：成功时记录新增角色数和是否固定来源，失败时明确提示自定义模型不会进入原生角色菜单。
+
+## 实机验证（2026-12-03）
+
+部署后重启本地 Antigravity，实际结果：
+
+```text
+[Proxy] Orchestrator/Executor roles merged: +2 orchestrators, +2 executors; Cloud Code Mendel source pinned (use-aicode-mendel=false).
+```
+
+- 语言服务器日志不再出现 `UseAICodeMendel routing switch ... true`。
+- `GetMendelFlags` 由 507 条恢复为 Cloud Code 的 707 条 experiments，角色字符串同时含 `custom-9d20a327…`（DeepSeek）与 `custom-73a58981…`（Kimi），orchestrators 与 executors 各 5 项。
+- 重载官方 Remote Control 页面后，模型选择器显示 `Orchestrator Kimi K3.1 Pro Max`；展开 Orchestrator 子菜单，可见 `DeepSeek-V4.1-Flash Max` 与 `Kimi K3.1 Pro Max`，与官方模型并列。
+- 远程页面与远程资源未做任何修改，LS 二进制未改动。
+
+自动化验证：TypeScript 构建通过；`orchestrator-roles.test.ts` 14 项通过（新增 4 项覆盖布尔、snake_case、字符串、缺失与「未新增不固定」）；完整回归 85 个测试文件、2368 项通过、0 失败、3 项跳过；本地 mock provider smoke 通过。
+
+## 剩余边界
+
+- 该修复把启用自定义角色时的实验来源固定为 Cloud Code，因此不会同时使用 AICode 网关的实验配置；两者结构相同，本次 Cloud Code 返回的条目更多，但长期差异未经厂商确认。
+- 只在 LS 下一次拉取实验配置后生效；LS 轮询间隔为五分钟，重启或重载页面会更快。
+- 已确认菜单显示；**从该菜单选择自定义模型并实际完成一次生成**尚未实机验证。
+- Remote Control 的同页管理界面（增删 provider、映射编辑）仍未实现；本修复只解决角色名单同步。

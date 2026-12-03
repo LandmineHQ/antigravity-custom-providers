@@ -262,6 +262,106 @@ describe('mergeOrchestratorModelRoles', () => {
     expect(parsed.executors).toEqual(['gemini-4-hydrogen', 'custom-exec']);
   });
 
+  it('pins Cloud Code as the Mendel source when custom roles are added on an AICode-routed account', () => {
+    const upstream = {
+      flags: [
+        { name: 'use-aicode-mendel', boolValue: true },
+        {
+          name: 'orchestrator-model-roles',
+          stringValue: JSON.stringify({ orchestrators: ['gemini-4-neon'], executors: ['gemini-4-hydrogen'] }),
+        },
+        { name: 'other-flag', intValue: '7' },
+      ],
+    };
+    const merged = mergeOrchestratorModelRoles(upstream, {
+      orchestrators: ['custom-kimi'],
+      executors: ['custom-kimi'],
+    });
+    expect(merged.changed).toBe(true);
+    expect(merged.routingPinned).toBe(true);
+    const flags = (merged.payload as { flags: Record<string, unknown>[] }).flags;
+    // Only the routing switch changes; every other flag keeps its value and position.
+    expect(flags[0]).toEqual({ name: 'use-aicode-mendel', boolValue: false });
+    expect(flags[2]).toEqual({ name: 'other-flag', intValue: '7' });
+    expect(JSON.parse((flags as { stringValue?: string }[])[1].stringValue as string)).toEqual({
+      orchestrators: ['gemini-4-neon', 'custom-kimi'],
+      executors: ['gemini-4-hydrogen', 'custom-kimi'],
+    });
+    // The upstream response is treated as immutable.
+    expect((upstream.flags[0] as { boolValue: boolean }).boolValue).toBe(true);
+  });
+
+  it('pins snake_case and string boolean forms of the AICode switch', () => {
+    const roles = { orchestrators: ['custom-a'], executors: [] };
+    const roleFlag = { name: 'orchestrator-model-roles', stringValue: JSON.stringify({ orchestrators: [], executors: [] }) };
+    const snake = mergeOrchestratorModelRoles(
+      { flags: [{ name: 'use-aicode-mendel', bool_value: true }, roleFlag] },
+      roles,
+    );
+    expect(snake.routingPinned).toBe(true);
+    expect((snake.payload as { flags: Record<string, unknown>[] }).flags[0]).toEqual({
+      name: 'use-aicode-mendel',
+      bool_value: false,
+    });
+
+    const textual = mergeOrchestratorModelRoles(
+      { flags: [{ name: 'use-aicode-mendel', stringValue: 'true' }, roleFlag] },
+      roles,
+    );
+    expect(textual.routingPinned).toBe(true);
+    expect((textual.payload as { flags: Record<string, unknown>[] }).flags[0]).toEqual({
+      name: 'use-aicode-mendel',
+      stringValue: 'false',
+    });
+
+    const alreadyPinned = mergeOrchestratorModelRoles(
+      { flags: [{ name: 'use-aicode-mendel', boolValue: false }, roleFlag] },
+      roles,
+    );
+    expect(alreadyPinned.routingPinned).toBe(true);
+    expect((alreadyPinned.payload as { flags: Record<string, unknown>[] }).flags[0]).toEqual({
+      name: 'use-aicode-mendel',
+      boolValue: false,
+    });
+  });
+
+  it('appends roles but reports routingPinned=false when the AICode switch is absent or unreadable', () => {
+    const roles = { orchestrators: ['custom-a'], executors: [] };
+    for (const routingFlag of [undefined, { name: 'use-aicode-mendel', intValue: '1' }]) {
+      const upstream = {
+        flags: [
+          ...(routingFlag ? [routingFlag] : []),
+          { name: 'orchestrator-model-roles', stringValue: JSON.stringify({ orchestrators: [], executors: [] }) },
+        ],
+      };
+      const merged = mergeOrchestratorModelRoles(upstream, roles);
+      expect(merged.changed).toBe(true);
+      expect(merged.routingPinned).toBe(false);
+      const flags = (merged.payload as { flags: Record<string, unknown>[] }).flags;
+      const roleFlag = flags.find((entry) => (entry as { name?: string }).name === 'orchestrator-model-roles');
+      expect(JSON.parse((roleFlag as { stringValue: string }).stringValue)).toEqual({
+        orchestrators: ['custom-a'],
+        executors: [],
+      });
+    }
+  });
+
+  it('does not pin routing when no custom role is actually added', () => {
+    const upstream = {
+      flags: [
+        { name: 'use-aicode-mendel', boolValue: true },
+        {
+          name: 'orchestrator-model-roles',
+          stringValue: JSON.stringify({ orchestrators: ['gemini-4-neon'], executors: [] }),
+        },
+      ],
+    };
+    const merged = mergeOrchestratorModelRoles(upstream, { orchestrators: ['gemini-4-neon'], executors: [] });
+    expect(merged.changed).toBe(false);
+    expect(merged.routingPinned).toBeUndefined();
+    expect(merged.payload).toBe(upstream);
+  });
+
   it('leaves response unchanged when flag is missing, malformed, or response has unexpected shape', () => {
     const roles = { orchestrators: ['custom-a'], executors: ['custom-b'] };
     const cases: unknown[] = [

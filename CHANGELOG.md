@@ -6,7 +6,8 @@ Release history preserved from the project README. Historical entries describe t
 
 - A saved model can opt into Antigravity's native **Orchestrator Model** and **Executor Model** dropdowns with `nativeRoles` (`orchestrator`, `executor` or both), set under **Advanced settings** or in JSON. It is off by default (#75, #80).
 - With at least one opted-in model, the proxy adds those models' catalog IDs to the `orchestrator-model-roles` experiment flag in `/v1internal:listExperiments`, on the same route as the model catalog. Nothing else in the response changes, and an unexpected response passes through as is. Without an opted-in model the request is forwarded untouched and no identities are allocated.
-- Accounts that Google routes to AICode read experiment flags elsewhere, so the dropdowns do not list custom models there. The dropdowns have not yet been checked live on a Cloud Code-routed account.
+- Accounts that Google routes to AICode read experiment flags from `aicode.googleapis.com`, which the proxy cannot reach, so the merged roles were silently dropped and both local and Remote Control dropdowns stayed on the official models. When custom roles are actually added, the proxy now sets the `use-aicode-mendel` flag to `false` in that same response so the language server keeps using the Cloud Code Mendel source; no other flag, route or license flow changes.
+- Verified live on an AICode-routed standalone 2.37.0: the model appears in the local and the Remote Control Orchestrator dropdown. Picking a model from that dropdown and completing a turn is still unverified.
 
 ### Unreleased — Max reasoning effort
 

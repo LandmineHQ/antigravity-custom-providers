@@ -24,10 +24,14 @@ export interface OrchestratorRoleIds {
 /**
  * Append opted-in custom catalog IDs to the `orchestrator-model-roles` flag in a
  * Cloud Code `ListExperimentsResponse` without touching any other flag or order.
+ *
+ * The AICode Mendel switch is pinned to Cloud Code only when custom roles are actually
+ * added, so the remote frontend keeps receiving the merged roles through GetMendelFlags.
  */
 export declare function mergeOrchestratorModelRoles(upstream: unknown, roles: OrchestratorRoleIds): {
     changed: boolean;
     payload: unknown;
+    routingPinned?: boolean;
 };
 /** Preserve native metadata while advertising only configured custom models in every response shape. */
 export declare function mergeCloudCodeCatalog(upstream: unknown, entries: CatalogEntry[]): Record<string, unknown>;
