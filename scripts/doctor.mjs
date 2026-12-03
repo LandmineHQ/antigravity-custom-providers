@@ -46,16 +46,20 @@ export async function diagnose(options = {}) {
       let invalid = 0;
       for (let i = 0; i < models.length; i++) {
         const model = models[i];
-        const validation = validateCustomModel(model);
+        const hasLegacyFallback = model.fallbackModels !== undefined || model.fallbackModel !== undefined;
+        if (hasLegacyFallback)
+          add(`model ${i + 1} fallback`, 'warning', 'Legacy cross-model fallback settings are unsupported; review them during configuration migration');
+        const currentModel = { ...model };
+        delete currentModel.fallbackModels;
+        delete currentModel.fallbackModel;
+        const validation = validateCustomModel(currentModel);
         if (!validation.valid) { invalid++; add(`model ${i + 1}`, 'error', validation.error); }
-        const absent = (model.fallbackModels || []).filter(name => !names.has(name));
-        if (absent.length) add(`model ${i + 1} fallback`, 'warning', `${absent.length} fallback model(s) no longer exist`);
       }
       if (names.size !== models.length) add('duplicates', 'error', 'Duplicate saved model names');
       add('models', invalid ? 'error' : 'ok', `${models.length} models, ${models.filter(model => model.enabled !== false).length} enabled, ${invalid} invalid`);
     } catch { add('models', 'error', 'Cannot parse/validate the model configuration. Preserve the file and check its JSON syntax.'); }
   }
-  for (const [service, endpoint] of [['proxy', options.proxyUrl || 'http://127.0.0.1:50999'], ['gateway', options.gatewayUrl || 'http://127.0.0.1:51000']]) {
+  for (const [service, endpoint] of [['proxy', options.proxyUrl || 'http://127.0.0.1:50999']]) {
     try {
       const url = new URL(endpoint);
       if (!['http:', 'https:'].includes(url.protocol) || url.username || url.password) throw new Error('Invalid service URL');
@@ -79,14 +83,14 @@ export async function diagnose(options = {}) {
 
 if (process.argv[1] && import.meta.url === pathToFileURL(path.resolve(process.argv[1])).href) {
   const options = {};
-  const names = { '--resources': 'resources', '--models': 'models', '--proxy-url': 'proxyUrl', '--gateway-url': 'gatewayUrl' };
+  const names = { '--resources': 'resources', '--models': 'models', '--proxy-url': 'proxyUrl' };
   let jsonOutput = false;
   try {
     for (let i = 2; i < process.argv.length; i++) {
       const arg = process.argv[i];
       if (arg === '--json') jsonOutput = true;
       else if (names[arg] && process.argv[i + 1]) options[names[arg]] = process.argv[++i];
-      else throw new Error('Usage: npm run doctor -- [--json] [--resources PATH] [--models FILE] [--proxy-url URL] [--gateway-url URL]');
+      else throw new Error('Usage: npm run doctor -- [--json] [--resources PATH] [--models FILE] [--proxy-url URL]');
     }
     const report = await diagnose(options);
     console.log(jsonOutput ? JSON.stringify(report, null, 2) : report.checks.map(check => `[${check.status.toUpperCase()}] ${check.name}: ${check.message}`).join('\n'));

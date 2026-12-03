@@ -106,14 +106,16 @@ describe('per-model system prompt (issue #36)', () => {
     );
   });
 
-  it('uses each fallback model’s own prompt instead of the primary prompt', async () => {
+  it('does not contact a fallback model or apply its prompt after selected-model failure', async () => {
     const captured: Record<string, unknown>[] = [];
+    let fallbackCalls = 0;
     const primaryUrl = await serve(async (req, res) => {
       captured.push(await readBody(req));
       res.writeHead(500, { 'Content-Type': 'application/json' });
       res.end(JSON.stringify({ error: { message: 'primary unavailable' } }));
     });
     const fallbackUrl = await serve(async (req, res) => {
+      fallbackCalls++;
       captured.push(await readBody(req));
       openaiSuccess(res);
     });
@@ -122,10 +124,12 @@ describe('per-model system prompt (issue #36)', () => {
     const proxy = await serve((_req, res) => {
       void runCustomModelRequest(res, primary, request(), false, [primary, fallback], false);
     });
-    expect((await fetch(proxy)).status).toBe(200);
-    expect(captured).toHaveLength(2);
+    const response = await fetch(proxy);
+    expect(response.status).toBe(500);
+    expect(await response.text()).toContain('Upstream returned HTTP 500');
+    expect(captured).toHaveLength(1);
     expect(JSON.stringify(captured[0].messages)).toContain('PRIMARY_PROMPT');
-    expect(JSON.stringify(captured[1].messages)).toContain('FALLBACK_PROMPT');
-    expect(JSON.stringify(captured[1].messages)).not.toContain('PRIMARY_PROMPT');
+    expect(JSON.stringify(captured[0].messages)).not.toContain('FALLBACK_PROMPT');
+    expect(fallbackCalls).toBe(0);
   });
 });

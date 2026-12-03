@@ -1,3 +1,4 @@
+import * as nativeModelRedirects from '../nativeModelRedirects';
 import * as googlePoolFailover from '../proxy/googlePoolFailover';
 import * as loopbackSecurity from '../proxy/loopbackSecurity';
 import { afterAll, afterEach, describe, expect, it, vi } from 'vitest';
@@ -96,6 +97,7 @@ async function fixture(models: CustomModel[], fallback: string) {
     './proxy/googlePoolFailover': googlePoolFailover,
     './proxy/nativeSubagentResponse': nativeSubagentResponse,
     './proxy/customRequest': customRequest,
+    './nativeModelRedirects': nativeModelRedirects,
     './modelStore': { readModelConfig: () => models.map((model) => ({ ...model })) },
     './schemaValidator': { validateCustomModel },
     './cryptoStore': { decryptModels: (values: CustomModel[]) => values, removePlaintextBackup: () => false },

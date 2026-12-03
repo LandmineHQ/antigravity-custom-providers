@@ -5,6 +5,8 @@ have different runtimes. Use these commands for the IDE; use `deploy.mjs` for th
 standalone app. The IDE adapter changes the verified `jetski.cloudCodeUrl` user
 setting and starts an independent local proxy. It does not replace vendor code.
 
+> The current YAML/provider-card workflow is documented in the [first-model guide](../README_zh.md#添加你的第一个模型). JSON model-file and credential details below refer to legacy mode. Remote Control's embedded manager and authenticated action integration are not yet implemented; native refresh and selection changes still require live acceptance testing.
+
 The verified releases are **Antigravity IDE 2.5.5** and **2.6.0**, both based on
 **VS Code 1.107.0**. `ide:check` reports these separately as `ideVersion` and
 `version`. IDE 2.6.0 keeps the `jetski.cloudCodeUrl` setting and also copies that
@@ -112,9 +114,8 @@ explicitly. Genuine provider quota limits still apply.
 
 ## Model manager and credentials
 
-`proxy:start -- --open` opens the browser manager. It has the same model editor,
-provider discovery, import/export, Google account controls and gateway connection
-as the desktop addon. **Diagnostics** shows measured recent requests;
+In legacy JSON mode, `proxy:start -- --open` opens the browser manager. Its model editor,
+provider discovery, import/export and Google account controls match the desktop addon. **Diagnostics** shows measured recent requests;
 **Test generation** explicitly sends a small request that can consume provider
 quota. The ordinary **Test connection** continues to check connectivity/catalogs.
 
@@ -130,9 +131,8 @@ Management actions require the token and the exact loopback origin. A service
 started by an earlier version cannot issue sign-in codes: run `proxy:stop`, then
 start it again. Generation remains available to local IDE processes;
 the service rejects cross-origin browser requests and unrecognized Host headers.
-Use the separate authenticated [gateway](../gateway/README.md) for remote access.
 
-By default models use `~/.gemini/antigravity/custom_models.json`. Node service
+In legacy JSON mode, models use `~/.gemini/antigravity/custom_models.json`. Node service
 credentials use AES-256-GCM with a local user key in that directory. Credentials
 encrypted by Electron's OS `safeStorage` cannot be decrypted by plain Node:
 re-enter them in the manager, or use a separate `--data-dir` for the IDE.
@@ -140,7 +140,7 @@ The manager's optional Google account pool is separate from the IDE's own login.
 It uses the [explicit account setup](configuration.md#google-cloud-code-account-pools)
 described in the configuration guide.
 
-The web manager also shows grouped account quotas/reset times, reconnect
+In legacy JSON mode, the web manager also shows grouped account quotas/reset times, reconnect
 actions, preferred-account selection and the optional matching-pool native
 failover setting. See [quota controls](configuration.md#quota-panel-and-preferred-accounts).
 The addon search field inside the standalone application's model dropdown is
@@ -246,8 +246,7 @@ error prevents it from invoking any tool.
 
 Each delegation is an independent **text-only worker**. It does not open an IDE
 child window, inherit chat history, read files, execute commands, or call tools.
-The parent can explicitly supply relevant text as context. Calls use exactly
-the selected model without fallback to another model, allow four concurrent
+The parent can explicitly supply relevant text as context. Calls use the selected model, allow four concurrent
 workers, and cap task/context at 64 KiB, output at 8,192 tokens and runtime at
 120 seconds. Cancelling the MCP call cancels its provider request. Provider
 usage charges and saved account policies still apply.
@@ -306,7 +305,7 @@ encrypted model persistence, browser management, local generation and lifecycle.
 | Live Windows IDE 2.5.5 native picker | Displayed the configured test model and its low/medium/high effort variants; the base model was selected from the real picker. |
 | Live Windows IDE 2.5.5 streamed chat | An actual IDE `streamGenerateContent` request reached a local OpenAI-compatible `/v1/chat/completions` endpoint, returned HTTP 200 SSE, and rendered `IDE LIVE ROUTE OK` in the native chat. |
 | Live effort variant routing | Selecting the medium variant in the native picker sent `reasoning_effort: "medium"` to the same upstream model and rendered a second successful streamed response. |
-| Live automatic compaction on 2026-10-14 | A UI-created conversation reached the native checkpoint threshold using a local OpenAI-compatible fixture. The configured custom model received normal `xhigh` requests, a native session-summary request at `low`, and a subsequent normal request at `xhigh`. Native state confirmed successful summary storage without fallback; the next IDE reply displayed a marker introduced only in the summary. The acceptance run used catalog configuration, without a session RPC override or injected summary prompt. Remote model latency and reasoning savings were not measured. |
+| Live automatic compaction on 2026-10-14 | A UI-created conversation reached the native checkpoint threshold using a local OpenAI-compatible fixture. The configured custom model received normal `xhigh` requests, a native session-summary request at `low`, and a subsequent normal request at `xhigh`. Native state confirmed successful summary storage; the next IDE reply displayed a marker introduced only in the summary. The acceptance run used catalog configuration, without a session RPC override or injected summary prompt. Remote model latency and reasoning savings were not measured. |
 | Live adapter recovery and launch | Restored and reapplied the isolated profile setting; managed launch started the real Windows executable and its owned proxy. The interactive IDE window is shown rather than hidden by the background-service launch flag. |
 | Live Windows IDE 2.5.5 native parent → custom-model MCP delegation | Completed with the real Google Gemini 3.8 Flash High parent. After the user's one-time approval of each tool, it called `list_custom_models` and `delegate_to_model` with `models/ide-native-child`. The local deterministic OpenAI-compatible provider received `/v1/chat/completions` with the exact child model and no tools; its unique verification marker appeared in the IDE's final parent reply. Both delegation and final native generation returned HTTP 200. This verifies a text-only MCP worker, not native child-agent UI. |
 | Live native parent → real OpenRouter model | Gemini 3.8 Flash High delegated a short arithmetic task to `nvidia/nemotron-3.5-lightning:free` through the MCP tools. One actual HTTPS request reached `openrouter.ai/api/v1/chat/completions` and returned HTTP 200 with the requested model and `stop`. The provider's answer, MCP result and final Gemini reply had identical SHA-256 text hashes; the IDE displayed the verification marker and `137x29=3973`. The selected model's input/output prices were zero in OpenRouter's live catalog at test time. |

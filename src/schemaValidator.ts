@@ -140,8 +140,8 @@ export function validateCustomModel(model: unknown): ValidationResult {
     return { valid: false, error: 'allowUnauthorized must be a boolean' };
   }
 
-  if (m.apiFormat !== undefined && !['openai', 'anthropic', 'google'].includes(m.apiFormat as string)) {
-    return { valid: false, error: 'apiFormat must be openai, anthropic or google' };
+  if (m.apiFormat !== undefined && !['openai', 'openai-responses', 'anthropic', 'google'].includes(m.apiFormat as string)) {
+    return { valid: false, error: 'apiFormat must be openai, openai-responses, anthropic or google' };
   }
   if (m.provider === 'google-cloudcode' && m.apiFormat !== undefined && m.apiFormat !== 'google') return { valid: false, error: 'Google Cloud Code requires the google API format' };
   for (const field of ['enabled', 'rawUrl', 'gateway', 'supportsVision', 'supportsThinking', 'encryptedHeaders', 'encryptedGoogleAccounts']) {
@@ -188,8 +188,8 @@ export function validateCustomModel(model: unknown): ValidationResult {
       return { valid: false, error: 'Compaction needs at least 1024 input tokens after reserving the model output limit and 1024 extra tokens; increase contextWindow or lower maxOutputTokens to the actual provider limit' };
     }
   }
-  if (m.fallbackModels !== undefined && (!Array.isArray(m.fallbackModels) || m.fallbackModels.length > 20 || m.fallbackModels.some((value) => typeof value !== 'string' || !value.trim()))) {
-    return { valid: false, error: 'fallbackModels must contain up to 20 saved model names' };
+  for (const field of ['fallbackModels', 'fallbackModel']) {
+    if (m[field] !== undefined) return { valid: false, error: `${field} is no longer supported; review it during configuration migration` };
   }
   if (m.nativeRoles !== undefined) {
     if (

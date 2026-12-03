@@ -1,9 +1,11 @@
 // Build a narrowly scoped patch without evaluating any vendor or build code.
 import { Script } from 'node:vm';
+import path from 'node:path';
 import ts from 'typescript';
 
 const MARKER = '/* antigravity-model-patch: vendor-runtime-v1 */';
 const LOCAL_URL = '__antigravityModelPatchUrl';
+export const NATIVE_WEB_BUNDLE_FILE = 'dist/modelPatch/native-web-bundle.zip';
 
 function unsupported(file, reason) {
   const error = new Error(
@@ -125,7 +127,14 @@ function patchMain(bytes, userDataDir) {
     ...profileEdit,
     {
       start: statement.getStart(tree),
-      text: `${MARKER}\nrequire('./modelPatch/desktop').install(() => require('./languageServer').getLsPort());\n`,
+      text: `${MARKER}\nrequire('./modelPatch/desktop').install(() => require('./languageServer').getLsPort(), () => {
+  const host = require('./utils');
+  const windows = typeof host.getLocalHubWindows === 'function' ? host.getLocalHubWindows() : require('electron').BrowserWindow.getAllWindows();
+  return windows.map(win => ({
+    isDestroyed: () => win.isDestroyed(),
+    webContents: typeof host.getHubWebContents === 'function' ? host.getHubWebContents(win) : win.webContents,
+  })).filter(win => win.webContents);
+});\n`,
     },
   ]);
 }
@@ -176,6 +185,14 @@ function validateSharedLsArgs(readVendorFile, serverTree, spread) {
 
   const defaultsFile = 'dist/lsDefaults.js';
   const { tree } = parse(defaultsFile, readInput(readVendorFile, defaultsFile));
+  if (
+    matching(
+      tree,
+      (node) =>
+        ts.isStringLiteral(node) && (node.text === '--web_bundle_path' || node.text.startsWith('--web_bundle_path=')),
+    ).length
+  )
+    unsupported(defaultsFile, 'existing shared web bundle override is not a recognized startup layout');
   const helper = one(
     defaultsFile,
     matching(tree, (node) => ts.isFunctionDeclaration(node) && node.name?.text === 'baseLsArgs'),
@@ -294,9 +311,26 @@ function validateSharedLsArgs(readVendorFile, serverTree, spread) {
     unsupported(defaultsFile, 'inference endpoint in baseLsArgs is not a recognized layout');
 }
 
-function patchLanguageServer(bytes, readVendorFile) {
+function patchLanguageServer(bytes, readVendorFile, webBundlePath) {
   const file = 'dist/languageServer.js';
   const { source, tree } = parse(file, bytes);
+  if (
+    webBundlePath !== undefined &&
+    (typeof webBundlePath !== 'string' ||
+      !path.isAbsolute(webBundlePath) ||
+      !webBundlePath.endsWith(path.join('app.asar.unpacked', NATIVE_WEB_BUNDLE_FILE)) ||
+      webBundlePath.includes('\0'))
+  )
+    unsupported(file, 'controlled web bundle must be an absolute .zip path');
+  if (
+    webBundlePath !== undefined &&
+    matching(
+      tree,
+      (node) =>
+        ts.isStringLiteral(node) && (node.text === '--web_bundle_path' || node.text.startsWith('--web_bundle_path=')),
+    ).length
+  )
+    unsupported(file, 'existing web bundle override is not a recognized startup layout');
   const fn = one(
     file,
     matching(tree, (node) => ts.isFunctionDeclaration(node) && node.name?.text === 'startLanguageServer'),
@@ -399,6 +433,14 @@ function patchLanguageServer(bytes, readVendorFile) {
         : `\n        if (${LOCAL_URL}) args.push('--inference_api_server_url', ${LOCAL_URL});`,
     });
   }
+  if (webBundlePath !== undefined) {
+    // Resolve from the loaded runtime, so a macOS clone renamed out of staging remains usable.
+    // Host paths are unavailable to WSL/remote launchers; retain their vendor bundle.
+    edits.push({
+      start: args.parent.parent.end,
+      text: `\n        if (${LOCAL_URL}) args.push('--web_bundle_path', require('node:path').resolve(__dirname, '..', '..', ${JSON.stringify(`app.asar.unpacked/${NATIVE_WEB_BUNDLE_FILE}`)}));`,
+    });
+  }
   if (!fn.modifiers?.some((modifier) => modifier.kind === ts.SyntaxKind.AsyncKeyword)) {
     edits.push({ start: fn.getStart(tree), text: 'async ' });
   }
@@ -445,19 +487,23 @@ function patchPreload(vendorBytes, augmentations) {
  * Return only the three modified vendor files. Callbacks synchronously return
  * Buffer/string contents. Vendor paths are archive-relative; build paths are
  * relative to dist. The caller separately copies its build into dist/modelPatch.
+ * webBundlePath is the caller's verified, unpacked ZIP path for local native launches only.
  */
-export function planRuntimePatch(readVendorFile, readBuildFile, userDataDir) {
+export function planRuntimePatch(readVendorFile, readBuildFile, userDataDir, webBundlePath) {
   return new Map([
     ['dist/main.js', patchMain(readInput(readVendorFile, 'dist/main.js'), userDataDir)],
     [
       'dist/languageServer.js',
-      patchLanguageServer(readInput(readVendorFile, 'dist/languageServer.js'), readVendorFile),
+      patchLanguageServer(readInput(readVendorFile, 'dist/languageServer.js'), readVendorFile, webBundlePath),
     ],
     [
       'dist/preload.js',
       patchPreload(
         readInput(readVendorFile, 'dist/preload.js'),
-        ['customPreload.js', 'contextUsagePreload.js'].map((name) => ({ name, bytes: readInput(readBuildFile, name) })),
+        ['providerManagerUi.js', 'customPreload.js', 'contextUsagePreload.js'].map((name) => ({
+          name,
+          bytes: readInput(readBuildFile, name),
+        })),
       ),
     ],
   ]);

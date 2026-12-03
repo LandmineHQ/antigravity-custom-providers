@@ -1,12 +1,8 @@
-<p align="center">
-  <img src="gateway/dashboard/antigravity-logo.png" width="96" height="96" alt="Google Antigravity logosu">
-</p>
-
 <h1 align="center">Antigravity Custom Model Enabler</h1>
 
 <p align="center">
   <strong>Kendi sağlayıcıların ve yerel modellerin, Antigravity içinde.</strong><br>
-  Masaüstü uygulaması, Antigravity IDE ve isteğe bağlı ağ geçidi için model yönetimi.
+  Masaüstü uygulaması ve Antigravity IDE için model yönetimi.
 </p>
 
 <p align="center">
@@ -29,7 +25,7 @@
 
 ---
 
-Antigravity'nin yerleşik modellerinin yanına harici API sağlayıcıları ve yerel modeller ekle. Ayarlardan yapılandır, sohbetin model seçicisinden modeller arasında geçiş yap. İstersen istekleri; geçmiş, yedek sağlayıcılar ve tarayıcı paneli sunan bir ağ geçidi üzerinden yönlendir.
+Antigravity'nin yerleşik modellerinin yanına harici API sağlayıcıları ve yerel modeller ekle. Ayarlardan yapılandır, sohbetin model seçicisinden modeller arasında geçiş yap. Yerel proxy, istekleri her model için yapılandırılmış sağlayıcı uç noktasına doğrudan gönderir.
 
 Bu belge Türkçedir. Bağlantı verilen ayrıntılı teknik rehberler İngilizcedir; düğme ve seçenek adları arayüzde göründüğü haliyle korunmuştur.
 
@@ -42,12 +38,12 @@ Bu belge Türkçedir. Bağlantı verilen ayrıntılı teknik rehberler İngilizc
 
 | Başlangıç | Yapılandırma ve bağlantı | Yardım ve proje |
 | --- | --- | --- |
-| [Kurulum](#installation) | [Ağ geçidi ve web paneli](#optional-gateway-and-web-dashboard) | [Sorun giderme ve kurtarma](#updates-diagnostics-and-recovery) |
-| [İlk modelini ekle](#add-your-first-model) | [Başka bir bilgisayardan bağlan](#connect-from-another-computer) | [Desteklenen sürümler ve kurulum yapıları](docs/compatibility.md) |
+| [Kurulum](#installation) | [İlk modelini ekle](#add-your-first-model) | [Sorun giderme ve kurtarma](#updates-diagnostics-and-recovery) |
+| [İlk modelini ekle](#add-your-first-model) | [YAML kurulumu (简体中文)](README_zh.md#添加你的第一个模型) | [Desteklenen sürümler ve kurulum yapıları](docs/compatibility.md) |
 | [Sağlayıcılar ve model katalogları](docs/providers.md) | [Model yapılandırması](docs/configuration.md) | [Değişiklik günlüğü](CHANGELOG.md) |
 | [Geliştirme ve katkı](#development-and-contributing) | [Google hesap kurulumu](docs/configuration.md#google-cloud-code-account-pools) | [Açılmış sorunlar](https://github.com/vahapogut/antigravity-add-model/issues) |
 | [Antigravity IDE kurulumu](docs/ide.md) | [Kaynak koda dayalı özellik karşılaştırması](docs/feature-parity.md) | [IDE durumu ve geri yükleme](docs/ide.md#status-and-recovery) |
-| [Cloudflare kurulum sihirbazı](docs/workers-ai-setup.md) | [Yedek model zincirleri](docs/providers.md#fallback-chains-for-rate-limited-providers) | [Yerel proxy güvenliği](docs/compatibility.md#local-proxy-trust-boundary) |
+| [Cloudflare kurulum sihirbazı](docs/workers-ai-setup.md) | [Yeniden deneme davranışı](docs/providers.md#retry-behavior) | [Yerel proxy güvenliği](docs/compatibility.md#local-proxy-trust-boundary) |
 
 <a id="what-you-can-do"></a>
 
@@ -57,7 +53,7 @@ Bu belge Türkçedir. Bağlantı verilen ayrıntılı teknik rehberler İngilizc
 | --- | --- |
 | **Modelleri yönet** | Sağlayıcı grupları, arama, düzenleme, çoğaltma, etkinleştirme/devre dışı bırakma ve model keşfi. |
 | **Sağlayıcılarını bağla** | OpenAI, Anthropic, Gemini, OpenRouter, [Cloudflare Workers AI](docs/providers.md#cloudflare-workers-ai) ve diğer uyumlu API'ler; Ollama, LM Studio ve vLLM gibi yerel servisler. |
-| **İstekleri ayarla** | Protokol seçimi, akıl yürütme ayarları, bağlam/çıktı sınırları, özel başlıklar, zaman aşımı, yeniden deneme, yedek modeller ve devre kesiciler. |
+| **İstekleri ayarla** | Protokol seçimi, akıl yürütme ayarları, bağlam/çıktı sınırları, özel başlıklar, zaman aşımı, seçili modelde yeniden deneme ve devre kesiciler. |
 | **Alt ajan modellerini seç** | `invoke_subagent` destekleyen istemcilerde alt ajanlara ayrı yönlendirmeyle özel modeller atanabilir. Antigravity IDE, [özel model MCP araçlarıyla](docs/ide.md#delegate-to-custom-models-with-mcp) bağımsız metin görevlerini başka modellere gönderebilir. |
 | **Google hesap havuzları kullan** | Tanınan bir IDE 2.5.5 kurulumuyla [Antigravity hesabına giriş](docs/configuration.md#google-cloud-code-account-pools) veya kendi OAuth istemcin; proje hazırlama, şifreli saklama, kota kontrolü ve duruma göre hesap seçimi. [Gerçek giriş, yenileme ve üretim testleri](docs/configuration.md#verified-google-account-flow). |
 | **Hesap kartlarını yönet** | Daraltılabilir kartlar, hesap açma/kapatma, etiket düzenleme, havuzdan kaldırma ve Preferred/Automatic seçimi. Her havuzun projesi ve kotası ayrı kalır; plan rozeti yalnızca sağlayıcı bildirirse gösterilir. Native fallback anahtarı yalnızca tam model eşleşen Cloud Code havuzunu kullanır; public Gemini API'ye geçmez. [Ayrıntılar](docs/configuration.md#quota-panel-and-preferred-accounts). |
@@ -66,8 +62,6 @@ Bu belge Türkçedir. Bağlantı verilen ayrıntılı teknik rehberler İngilizc
 | **Antigravity IDE'yi bağla** | Geri alınabilir ayar adaptörü, projeye ait proxy başlatıcısı ve tarayıcıdan model yönetimi; Windows IDE 2.5.5 üzerinde yerel OpenAI uyumlu sağlayıcıyla yerleşik seçici ve akışlı sohbet doğrulandı. [Kurulum](docs/ide.md). |
 | **Yerleşik model seçimlerini sabit tut** | Model takma adları ve akıl yürütme düzeyi varyantları için kalıcı, çakışmayan kimlikler ve belirtilmiş [yerleşik seçici kapasitesi](docs/ide.md#native-model-identities-and-capacity). |
 | **Yapılandırmayı paylaş** | Doğrulanan JSON/base64 içe aktarma ve kayıtlı kimlik bilgilerini dışarıda bırakan dışa aktarma. |
-| **Web paneli ekle** | Sağlayıcı yönlendirme, istek/oturum geçmişi, yeniden oynatma, grafikler ve maliyet tahmini sunan isteğe bağlı ağ geçidi. |
-| **Uzaktan bağlan** | Tünel veya yapılandırılmış ağ adresi üzerinden kimlik doğrulamalı ağ geçidi erişimi. |
 
 Kurulum aracı, uygulamanın mevcut çalışma ortamını koruyarak doğrulanmış bağlantı noktalarını ekler. Sürüme özel yedekler tutar ve başarısız dağıtımları geri alır. Uygulama ayrıntıları ve kapsam için [özellik karşılaştırmasına](docs/feature-parity.md) bak.
 
@@ -82,10 +76,10 @@ Kurulum aracı, uygulamanın mevcut çalışma ortamını koruyarak doğrulanmı
 Modellerini ara, sağlayıcıya göre düzenle; bağlantıları tek yerden düzenle, çoğalt veya etkinleştir.
 
 <p align="center">
-  <a href="assets/model_manager.jpg"><img src="assets/model_manager.jpg" width="1000" alt="Sağlayıcı grupları, model arama, keşif, içe/dışa aktarma ve uzak ağ geçidi kontrollerini gösteren model yöneticisi"></a>
+  <a href="assets/model_manager.jpg"><img src="assets/model_manager.jpg" width="1000" alt="Eski JSON model yöneticisi: sağlayıcı grupları, model arama, keşif, içe ve dışa aktarma"></a>
 </p>
 
-*Güncel eklenti kontrolleri, örnek model ayarlarıyla ayrı bir tarayıcı demosunda gösterilmiştir. Tam boyutta görmek için görsele tıkla.*
+*Eski JSON arayüzünün örnek model ayarlarıyla yalıtılmış bir tarayıcı demosunda gösterilen tarihî ekran görüntüsü. Güncel YAML sağlayıcı kartlarını göstermez. Tam boyutta görmek için görsele tıkla.*
 
 <a id="model-editor"></a>
 
@@ -94,30 +88,8 @@ Modellerini ara, sağlayıcıya göre düzenle; bağlantıları tek yerden düze
 Sağlayıcı ve model ayarla, API biçimi seç veya kullanılabilir modelleri keşfet.
 
 <p align="center">
-  <a href="assets/model_editor.jpg"><img src="assets/model_editor.jpg" width="1000" alt="Sağlayıcı, API biçimi, model kimliği, keşif ve gelişmiş ayarları içeren model düzenleyicisi"></a>
+  <a href="assets/model_editor.jpg"><img src="assets/model_editor.jpg" width="1000" alt="Eski JSON model düzenleyicisi: sağlayıcı, API biçimi, model kimliği, keşif ve gelişmiş ayarlar"></a>
 </p>
-
-<a id="remote-gateway"></a>
-
-### Uzak ağ geçidi
-
-Ağ geçidi bağlantısını kaydet, model takma adlarını içe aktar ve yönetim panelini aç.
-
-<p align="center">
-  <a href="assets/remote_gateway.jpg"><img src="assets/remote_gateway.jpg" width="1000" alt="Ağ geçidi adresi, maskelenmiş token, panel adresi, bağlantı testi ve model takma adı içe aktarma seçenekleri"></a>
-</p>
-
-<a id="gateway-dashboard"></a>
-
-### Ağ geçidi paneli
-
-İsteğe bağlı web panelinde model takma adlarını sağlayıcılara bağla; yedek modelleri ve bağlam sınırlarını ayarla.
-
-<p align="center">
-  <a href="assets/model_gateway.jpg"><img src="assets/model_gateway.jpg" width="1000" alt="Model takma adları, sağlayıcı seçimi, yedek model ayarları ve bağlam penceresi kontrollerini gösteren ağ geçidi paneli"></a>
-</p>
-
-*Yerel test profilindeki güncel ağ geçidi arayüzü; gösterilen model eşlemesi örnektir.*
 
 <details>
 <summary><strong>Masaüstü sohbet model seçicisi — önceki sürüm</strong></summary>
@@ -138,7 +110,7 @@ Ağ geçidi bağlantısını kaydet, model takma adlarını içe aktar ve yönet
 
 ### 1. Projeyi indir ve derle
 
-**Bağımsız Antigravity masaüstü uygulaması**, Git ve **Node.js 22.13 veya üzeri** gerekir. Bu Node sürümü hem masaüstü eklentisini hem isteğe bağlı ağ geçidini destekler.
+**Bağımsız Antigravity masaüstü uygulaması**, Git ve **Node.js 22.13 veya üzeri** gerekir.
 
 ```sh
 git clone https://github.com/vahapogut/antigravity-add-model.git
@@ -206,6 +178,8 @@ Bu seçenek **50999** portunu gerektirir ve yedekleme/geri alma sürecine dahild
 
 ## İlk modelini ekle
 
+Güncel YAML/sağlayıcı kartı akışı [Basitleştirilmiş Çince kılavuzda](README_zh.md#添加你的第一个模型) açıklanıyor. Aşağıdaki adımlar eski JSON modu içindir.
+
 1. **Settings → Models & Usage** bölümünü aç; eski arayüzlerde adı **Models** olabilir.
 2. **Custom Models** içinden **Add model** seçeneğini seç ve sağlayıcını belirle.
 3. Gerektiğinde **API URL** ve **API key** alanlarını doldur.
@@ -242,59 +216,9 @@ Hazır seçenekler varsayılan değerleri doldurur; isteklerin nasıl dönüşt�
 
 **Görüntü işleyen bir model mi kullanıyorsun?** Masaüstü proxy'si, uyumlu DeepSeek görüntü modelleri dahil OpenAI ve Anthropic uyumlu uç noktalara görüntü girdilerini iletir. Yetenek ayarları, desteklenen biçimler ve uç nokta gereksinimleri için [görüntü girdisi kurulumuna](docs/configuration.md#image-inputs) bak.
 
-İstek sınırları, akıl yürütme, başlıklar, yedek modeller ve diğer özel değerler için **Advanced settings** bölümünü aç. Alan açıklamaları ve örnek içe aktarma dosyası [yapılandırma rehberindedir](docs/configuration.md).
+İstek sınırları, akıl yürütme, başlıklar, seçili modelde yeniden deneme ve diğer özel değerler için **Advanced settings** bölümünü aç. Google hesap havuzunun native failover mekanizması, tam model eşleşmesi için ayrı çalışır. Alan açıklamaları ve örnek içe aktarma dosyası [yapılandırma rehberindedir](docs/configuration.md).
 
 Google hesap havuzu için **Google Cloud Code account pool** seçeneğini seç ve [hesap kurulum rehberini](docs/configuration.md#google-cloud-code-account-pools) izle. Tanınan bir IDE **2.5.5** kurulumuyla **Antigravity account** üzerinden giriş yapabilir veya **My Desktop OAuth client** seçeneğiyle kendi istemcini kullanabilirsin. Hesabın ve servisin uygunluğunu sağlayıcı belirler.
-
-<a id="optional-gateway-and-web-dashboard"></a>
-
-## İsteğe bağlı ağ geçidi ve web paneli
-
-Masaüstü eklentisi sağlayıcılarına doğrudan bağlanabilir. Merkezi yönlendirme, tarayıcıdan yönetim, istek geçmişi veya uzak bağlantı adresi istiyorsan ağ geçidini ekle.
-
-```sh
-npm run gateway:install
-npm run gateway:build
-npm run gateway -- setup --non-interactive
-npm run gateway -- start
-```
-
-Kurulum, oluşturulan ağ geçidi token'ını ve panel giriş bilgilerini yerel terminalde gösterir. **http://127.0.0.1:51001** adresini aç, giriş yap, sağlayıcı kimlik bilgilerini ve model takma adlarını ayarlayıp kaydet.
-
-Masaüstündeki **Remote gateway** penceresine şu değerleri gir:
-
-| Alan | Yerel kurulum |
-| --- | --- |
-| Gateway URL | `http://127.0.0.1:51000` |
-| Gateway token | Kurulumun gösterdiği token |
-| Dashboard URL | `http://127.0.0.1:51001` |
-
-**Test gateway**, ardından **Import model aliases** seçeneklerini kullan. İçe aktarılan modeller masaüstü seçicisinde görünür. **Open dashboard**, kayıtlı panel adresini açar.
-
-<details>
-<summary><strong>Ağ geçidi komutları</strong></summary>
-
-```sh
-npm run gateway -- status
-npm run gateway -- logs
-npm run gateway -- stop
-```
-
-Panelden kaydedilen sağlayıcı/model değişiklikleri hemen yüklenir. Dinleme adresi ve port değişiklikleri yeniden başlatma gerektirir. Geçmiş; istemleri, yanıtları ve araç argümanlarını içerir; maliyet toplamları tahminidir.
-
-</details>
-
-<a id="connect-from-another-computer"></a>
-
-### Başka bir bilgisayardan bağlan
-
-Ağ geçidini sağlayıcılara erişebilen bilgisayarda çalıştır. İstemci bilgisayarda iki portu da SSH üzerinden yönlendir:
-
-```sh
-ssh -N -L 51000:127.0.0.1:51000 -L 51001:127.0.0.1:51001 user@gateway-host
-```
-
-Tüneli açık tut ve yukarıdaki tablodaki yerel adresleri kullan. Ağ geçidinin iki dinleyicisi de varsayılan olarak yalnızca yerel geri döngü adresine bağlanır. Belirli bir ağ adresinde dinleme veya HTTPS ters proxy için [uzak erişim rehberine](gateway/README.md#remote-access) bak.
 
 <a id="how-it-fits-together"></a>
 
@@ -305,12 +229,9 @@ flowchart LR
     Desktop["Antigravity masaüstü"] --> Proxy["Yerel model proxy'si"]
     Proxy --> Builtin["Yerleşik Google modelleri"]
     Proxy --> Providers["Harici API'ler / yerel modeller"]
-    Proxy --> Gateway["İsteğe bağlı ağ geçidi"]
-    Gateway --> Providers
-    Dashboard["Web paneli + geçmiş"] --- Gateway
 ```
 
-Eklenti, uygulamanın mevcut çalışma ortamını koruyarak Ayarlar kontrollerini ekler. Ağ geçidi ayrı bir Node süreci olarak çalışır ve kendi veri klasörünü kullanır.
+Eklenti, uygulamanın mevcut çalışma ortamını koruyarak Ayarlar kontrollerini ekler. Yerel proxy, istekleri her model için yapılandırılmış sağlayıcı uç noktasına doğrudan gönderir.
 
 <a id="updates-diagnostics-and-recovery"></a>
 
@@ -345,12 +266,11 @@ Ayrıntılar: [uyumluluk ve kurtarma](docs/compatibility.md) · [model yapıland
 
 | Bileşen | Saklanan veriler ve davranış |
 | --- | --- |
-| Masaüstü eklentisi | Modeller `~/.gemini/antigravity/custom_models.json` dosyasında tutulur. Kayıtlı API anahtarları, başlıklar, ağ geçidi token'ları ve Google kimlik bilgileri şifrelenir ve düzenleyicide maskelenir. |
+| Masaüstü eklentisi | Modeller `~/.gemini/antigravity/custom_models.json` dosyasında tutulur. Kayıtlı API anahtarları, başlıklar ve Google kimlik bilgileri şifrelenir ve düzenleyicide maskelenir. |
 | Yedek şifreleme yöntemi | İşletim sistemi destekli saklama kullanılamadığında yerel AES-256-GCM, `~/.gemini/antigravity/.model-credentials-key` dosyasını kullanır. Bu anahtarı özel yedeklerinle birlikte sakla. |
 | Model dışa aktarma | Kayıtlı API anahtarları, özel başlıklar ve Google token/istemci sırları çıkarılır. Normal yapılandırma alanları korunur. |
-| İsteğe bağlı ağ geçidi | Kendi `~/.gemini/antigravity/gateway` profilini kullanır. Kimlik bilgileri yapılandırması Electron saklama alanından ayrıdır; geçmiş, istek ve yanıt içeriğini kapsar. |
 
-Model ayarlarını paylaşmak için **Export** kullan. Yerel profilleri kopyalamadan önce [verilerin işlenmesi](docs/configuration.md#credentials-and-data) ve [ağ geçidi saklama alanı](gateway/README.md#lifecycle-and-data) bölümlerini incele.
+Model ayarlarını paylaşmak için **Export** kullan. Yerel profilleri kopyalamadan önce [verilerin işlenmesi](docs/configuration.md#credentials-and-data) bölümünü incele.
 
 <a id="documentation"></a>
 
@@ -361,17 +281,15 @@ Model ayarlarını paylaşmak için **Export** kullan. Yerel profilleri kopyalam
 | [Yapılandırma rehberi](docs/configuration.md) | Model alanları, içe aktarma biçimi, Google hesapları ve kimlik bilgileri |
 | [Sağlayıcılar ve model katalogları](docs/providers.md) | Yaygın servisler, API adresleri, geniş katalog keşfi ve hesap gereksinimleri |
 | [Cloudflare kurulum sihirbazı](docs/workers-ai-setup.md) | Hesap seçimi, sınırlı yetkili token'lar, şifreli model içe aktarma ve hesaba özel token yenileme |
-| [Ağ geçidi rehberi](gateway/README.md) | Kurulum, yönlendirme, panel, servis yönetimi ve uzak erişim |
 | [Uyumluluk ve kurtarma](docs/compatibility.md) | Desteklenen kurulum yapıları, güncellemeler, yedekler ve sorun giderme |
 | [Özellik karşılaştırması](docs/feature-parity.md) | Referans depolar, eklenen özellikler ve kalan farklar |
 | [Değişiklik günlüğü](CHANGELOG.md) | Güncel değişiklikler ve eski sürüm notları |
-| [Ağ geçidi kaynak bilgileri](gateway/UPSTREAM.md) | Kaynak sürümü ve korunan lisans bildirimleri |
 
 <a id="development-and-contributing"></a>
 
 ## Geliştirme ve katkı
 
-Masaüstü eklentisi `src/` içindeki TypeScript kodundan, sürüm kontrolünde tutulan `dist/` klasörüne derlenir. İsteğe bağlı ağ geçidinin `gateway/` içinde ayrı paketi vardır.
+Masaüstü eklentisi `src/` içindeki TypeScript kodundan, sürüm kontrolünde tutulan `dist/` klasörüne derlenir.
 
 ```sh
 npm ci --ignore-scripts
@@ -380,24 +298,15 @@ npm test
 npm run lint
 ```
 
-Ağ geçidi veya entegrasyon değişiklikleri için:
-
-```sh
-npm run gateway:install
-npm run gateway:build
-npm run gateway:test
-npm run test:integration
-```
-
 CI; yerel test sağlayıcıları ve ayrı kurulum paketleri kullanarak Windows, macOS ve Linux üzerinde çalışır. Gerçek sağlayıcı kimlik bilgilerini veya gelecekteki tüm Antigravity sürümlerini doğrulamaz.
 
-Yeni bir sağlayıcı eklemek için [masaüstü sağlayıcı kataloğundan](src/providers.ts), [protokol kaydından](src/proxy/registry.ts) ve [ağ geçidi sağlayıcı kataloğundan](gateway/src/provider-catalog.ts) başla. Değişiklikler ilgili testleri ve yeniden derlenmiş masaüstü çıktısını içermelidir. Pull request gönderebilirsin; tekrarlanabilir hatalar için uygulama türünü/sürümünü, işletim sistemini ve tanılama bilgilerini ekleyerek [issue aç](https://github.com/vahapogut/antigravity-add-model/issues).
+Yeni bir sağlayıcı eklemek için [masaüstü sağlayıcı kataloğundan](src/providers.ts) ve [protokol kaydından](src/proxy/registry.ts) başla. Değişiklikler ilgili testleri ve yeniden derlenmiş masaüstü çıktısını içermelidir. Pull request gönderebilirsin; tekrarlanabilir hatalar için uygulama türünü/sürümünü, işletim sistemini ve tanılama bilgilerini ekleyerek [issue aç](https://github.com/vahapogut/antigravity-add-model/issues).
 
 <a id="license-and-credits"></a>
 
 ## Lisans ve kaynaklar
 
-[Apache Lisansı 2.0](LICENSE). Uyarlanan ağ geçidi bileşenlerinin [MIT lisansı](gateway/LICENSE.upstream) ve [kaynak atıfları](gateway/UPSTREAM.md) korunur.
+[Apache Lisansı 2.0](LICENSE).
 
 Antigravity logosu [Google'ın resmi basın materyallerinden](https://antigravity.google/press) alınmıştır.
 

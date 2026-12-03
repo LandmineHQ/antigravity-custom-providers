@@ -1,3 +1,4 @@
+import * as nativeModelRedirects from '../nativeModelRedirects';
 import * as googlePoolFailover from '../proxy/googlePoolFailover';
 import * as loopbackSecurity from '../proxy/loopbackSecurity';
 import * as subagentRoutingModule from '../proxy/subagentRouting';
@@ -103,6 +104,7 @@ function fixture(fixed = true) {
     './proxy/cloudCodeRouting': {},
     './modelIdentity': {},
     './proxy/customRequest': { stopCustomRequests: vi.fn(), getProxyMetrics: () => ({ requests: 0 }) },
+    './nativeModelRedirects': nativeModelRedirects,
     './modelStore': {},
     './cryptoStore': {},
     // These are the production marker parser and listener, with only the socket mocked.

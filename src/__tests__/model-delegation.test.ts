@@ -66,7 +66,6 @@ describe('explicit text-only model delegation through the real provider pipeline
         apiKey: 'secret-provider-key',
         externalModelName: 'upstream-child',
         maxRetries: 3,
-        fallbackModels: ['models/fallback'],
         timeout: 5000,
         circuitBreaker: { enabled: false },
       },

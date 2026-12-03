@@ -40,7 +40,6 @@ async function runGenerationProbe(input) {
         ...input,
         enabled: true,
         maxRetries: 0,
-        fallbackModels: [],
         timeout: 30000,
         retryBudgetMs: 30000,
         maxOutputTokens: exports.GENERATION_PROBE_OUTPUT_TOKENS,

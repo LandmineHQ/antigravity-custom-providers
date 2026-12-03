@@ -5,13 +5,14 @@ import path from 'node:path';
 import http from 'node:http';
 import { createHash, randomUUID } from 'node:crypto';
 import * as asar from '@electron/asar';
-import { deploy, fingerprint, REQUIRED_BUILD_FILES, stateDirectory } from '../../scripts/deploy.mjs';
+import { deploy, fingerprint, NATIVE_WEB_BUNDLE_FILE, REQUIRED_BUILD_FILES, stateDirectory } from '../../scripts/deploy.mjs';
+import { vendorBinary } from './fixtures/native-frontend';
 import { configureIde } from '../../scripts/ide.mjs';
 import { classifyUpdateProcesses, inspectUpdateInstallation, listWindowsProcesses, parseUpdateArgs, probeWindowsMutexes, updatePreflight } from '../../scripts/update-preflight.mjs';
 
 vi.setConfig({ testTimeout: 20000 });
 const roots: string[] = [];
-function put(filename: string, contents: string) { fs.mkdirSync(path.dirname(filename), { recursive: true }); fs.writeFileSync(filename, contents); }
+function put(filename: string, contents: string | Buffer) { fs.mkdirSync(path.dirname(filename), { recursive: true }); fs.writeFileSync(filename, contents); }
 function root() {
   const directory = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'agy-update-test-')));
   roots.push(directory); return directory;
@@ -44,6 +45,7 @@ async function standalone() {
   for (const file of REQUIRED_BUILD_FILES) put(path.join(dist, file), `// fixture ${file}\n`);
   fs.mkdirSync(resources, { recursive: true });
   await asar.createPackage(source, path.join(resources, 'app.asar'));
+  put(path.join(resources, 'bin/language_server.exe'), vendorBinary());
   const dataDirectory = path.join(directory, 'data');
   put(path.join(dataDirectory, 'custom_models.json'), 'keep credentials');
   return { root: directory, resources, dist, dataDirectory, platform: 'win32' };
@@ -291,6 +293,7 @@ describe('Windows update recovery', () => {
     const f = await standalone(); const original = fingerprint(f.resources);
     await deploy(f);
     const before = fingerprint(f.resources);
+    expect(fs.existsSync(path.join(f.resources, 'app.asar.unpacked', NATIVE_WEB_BUNDLE_FILE))).toBe(true);
     const hooks = quiet();
     expect(await updatePreflight({ ...f, dist: path.join(f.root, 'absent'), command: 'check' }, hooks)).toMatchObject({ installation: { kind: 'standalone', status: 'managed' } });
     expect(fingerprint(f.resources)).toEqual(before);

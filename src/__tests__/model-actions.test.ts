@@ -39,6 +39,28 @@ afterEach(() => {
   }
 });
 
+
+describe('shared native redirect actions', () => {
+  it('persists rules across manager instances and preserves saved models and credentials', () => {
+    const f = fixture();
+    f.manager.saveModel(example);
+    const modelFile = f.manager.store.filename;
+    const before = fs.readFileSync(modelFile, 'utf8');
+    expect(f.actions['storage:get-native-redirects']()).toEqual({ version: 1, redirects: [] });
+    const config = { version: 1, redirects: [{ sourceModel: 'gemini-flash', targetModel: example.name, enabled: true }] };
+    expect(f.actions['storage:save-native-redirects'](config)).toEqual({ success: true });
+    const reopened = createModelActions(createModelManager(f.directory, codec, async () => {}));
+    expect(reopened['storage:get-native-redirects']()).toEqual(config);
+    expect(fs.readFileSync(modelFile, 'utf8')).toBe(before);
+    const file = path.join(f.directory, 'native_model_redirects.json');
+    expect(fs.readFileSync(file, 'utf8')).not.toContain(example.apiKey);
+    f.manager.store.delete(example.name);
+    expect(reopened['storage:get-native-redirects']()).toEqual(config);
+    expect(() => reopened['storage:save-native-redirects'](config)).toThrow(/missing or disabled/);
+    expect(reopened['storage:get-native-redirects']()).toEqual(config);
+  });
+});
+
 describe('shared management model identity responses', () => {
   it('returns the proxy identity for each saved model without exposing secrets or the registry', () => {
     const f = fixture();

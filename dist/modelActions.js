@@ -39,8 +39,10 @@ const path = __importStar(require("node:path"));
 const modelIdentity_1 = require("./modelIdentity");
 const modelUtils_1 = require("./proxy/modelUtils");
 const chatContext_1 = require("./chatContext");
-function createModelActions(manager) {
+const nativeModelRedirects_1 = require("./nativeModelRedirects");
+function createModelActions(manager, providerActions = {}) {
     return {
+        ...providerActions,
         'storage:get-custom-models': () => {
             const models = manager.store.list();
             const uniqueModels = [];
@@ -97,6 +99,11 @@ function createModelActions(manager) {
             })
                 .sort((a, b) => rank(a.name) - rank(b.name));
         },
+        'storage:get-native-redirects': () => (0, nativeModelRedirects_1.readNativeModelRedirects)(path.dirname(manager.store.filename)),
+        'storage:save-native-redirects': (payload) => {
+            (0, nativeModelRedirects_1.saveNativeModelRedirects)(path.dirname(manager.store.filename), payload, manager.store.read());
+            return { success: true };
+        },
         'storage:save-custom-model': manager.saveModel,
         'storage:delete-custom-model': (name) => {
             manager.store.delete(name);
@@ -110,11 +117,6 @@ function createModelActions(manager) {
         'storage:discover-local': manager.discoverLocal,
         'storage:export-custom-models': () => manager.store.export(),
         'storage:import-custom-models': (payload) => ({ success: true, count: manager.store.import(payload) }),
-        'storage:get-gateway': manager.getGateway,
-        'storage:save-gateway': manager.saveGateway,
-        'storage:test-gateway': manager.testGateway,
-        'storage:import-gateway-models': manager.importGatewayModels,
-        'storage:open-gateway-dashboard': manager.openDashboard,
         'storage:google-login': manager.googleLogin,
         'storage:google-login-cancel': manager.googleLoginCancel,
         'storage:google-test-account': manager.googleTestAccount,

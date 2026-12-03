@@ -1,3 +1,4 @@
+import * as nativeModelRedirects from '../nativeModelRedirects';
 import * as googlePoolFailover from '../proxy/googlePoolFailover';
 import * as loopbackSecurity from '../proxy/loopbackSecurity';
 import * as subagentRoutingModule from '../proxy/subagentRouting';
@@ -88,7 +89,7 @@ function requestModels(
   const dependencies: Record<string, unknown> = {
     http: {},
     https: { request },
-    fs: { existsSync: () => true },
+    fs: { existsSync: (filename: string) => !String(filename).endsWith('providers.yaml') },
     path,
     electron: { app: { getPath: () => '/fixture' } },
     'electron-log': { info: vi.fn(), warn: vi.fn(), error: vi.fn() },
@@ -105,6 +106,7 @@ function requestModels(
         allocateModelIdentities(identityDirectory, models, upstream),
     },
     './proxy/customRequest': { runCustomModelRequest },
+    './nativeModelRedirects': nativeModelRedirects,
     './modelStore': { readModelConfig: () => models },
     './cryptoStore': { decryptModels: (value: unknown) => value, removePlaintextBackup: () => false },
     './schemaValidator': { validateCustomModel },

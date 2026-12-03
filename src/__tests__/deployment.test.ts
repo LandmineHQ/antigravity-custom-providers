@@ -5,10 +5,17 @@ import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { createHash } from 'node:crypto';
+import { createRequire } from 'node:module';
+import { runInNewContext } from 'node:vm';
+import ts from 'typescript';
 import * as asar from '@electron/asar';
 import {
   deploy,
+  createWebBundleZip,
   fingerprint,
+  NATIVE_WEB_BUNDLE_FILE,
+  planNativeWebBundle,
+  planRuntimeDependencies,
   inspectForUpdate,
   parseArgs,
   preflight,
@@ -21,6 +28,16 @@ import {
   sharedLsDefaults,
   sharedLsServer,
 } from './fixtures/shared-ls-runtime';
+import { extractEmbeddedWebBundle, NATIVE_FRONTEND_PATCH_MARKER } from '../../scripts/native-frontend-patch.mjs';
+import { NATIVE_SELECTION_PATCH_MARKER } from '../../scripts/native-selection-patch.mjs';
+
+import { nativeHook, nativeMain, nativeResources, nativeSelectionContracts, vendorBinary } from './fixtures/native-frontend';
+function compileSource(file: string) {
+  const filename = fileURLToPath(new URL(`../${file.replace(/\.js$/, '.ts')}`, import.meta.url));
+  return ts.transpileModule(fs.readFileSync(filename, 'utf8'), {
+    compilerOptions: { target: ts.ScriptTarget.ES2020, module: ts.ModuleKind.CommonJS, esModuleInterop: true },
+  }).outputText;
+}
 
 // Real ASAR packing can exceed the default 5 seconds on a busy Windows disk.
 // Allow it to finish before cleanup removes files still being packed.
@@ -101,6 +118,7 @@ async function installVendor(
   if (fs.existsSync(unpacked)) fs.rmSync(unpacked, { recursive: true });
   await asar.createPackageWithOptions(source, path.join(resources, 'app.asar'), { unpackDir });
   put(path.join(unpacked, 'unlisted-vendor.dat'), `unlisted ${version}`);
+  put(path.join(resources, 'bin/language_server.exe'), vendorBinary());
   asar.uncache(path.join(resources, 'app.asar'));
 }
 
@@ -111,8 +129,7 @@ async function fixture(options: { binary?: string; main?: string } = {}) {
   const dist = path.join(root, 'build');
   for (const file of REQUIRED_BUILD_FILES) put(path.join(dist, file), `// patch ${file}\n`);
   await installVendor(root, resources, '2.0.1', options.main);
-  if (options.binary)
-    put(path.join(resources, 'bin/language_server.exe'), Buffer.from(`MZ\0\x01vendor ${options.binary}\0suffix`));
+  if (options.binary) put(path.join(resources, 'bin/language_server.exe'), vendorBinary(options.binary));
   return { root, resources, dist };
 }
 
@@ -124,6 +141,178 @@ afterEach(() => {
     expect(path.basename(resolved)).toMatch(/^antigravity-deployment-test-/);
     fs.rmSync(resolved, { recursive: true, force: true });
   }
+});
+
+describe('controlled native web bundle and private YAML runtime', () => {
+  it('plans every embedded resource without executing vendor code or writing files', async () => {
+    const f = await fixture();
+    const before = fingerprint(f.resources);
+    const plan = preflight(f);
+    const bundled = extractEmbeddedWebBundle(plan.nativeWebBundle.bytes);
+    expect(plan.nativeWebBundle.resourceCount).toBe(nativeResources.size);
+    expect([...bundled.keys()].sort()).toEqual([...nativeResources.keys()].sort());
+    for (const [name, bytes] of nativeResources) {
+      if (name === 'main.js') {
+        expect(bundled.get(name)!.toString()).toContain(NATIVE_FRONTEND_PATCH_MARKER);
+        expect(bundled.get(name)!.toString()).toContain("throw Error('fixture vendor code must never execute')");
+      } else expect(bundled.get(name)).toEqual(bytes);
+    }
+    expect(plan.nativeWebBundle.path).toBe(path.join(f.resources, 'app.asar.unpacked', NATIVE_WEB_BUNDLE_FILE));
+    expect(plan.runtimePatch.get('dist/languageServer.js')!.toString()).toContain(
+      "require('node:path').resolve(__dirname",
+    );
+    expect(fs.existsSync(plan.nativeWebBundle.path)).toBe(false);
+    expect(fingerprint(f.resources)).toEqual(before);
+    expectNoRestoreData(f.resources);
+  });
+
+  it('packages a readable native ZIP, reapplies from the original binary and restores exact resources', async () => {
+    const f = await fixture();
+    const before = fingerprint(f.resources);
+    const originalBinary = fs.readFileSync(path.join(f.resources, 'bin/language_server.exe'));
+    await deploy(f);
+    const zip = path.join(f.resources, 'app.asar.unpacked', NATIVE_WEB_BUNDLE_FILE);
+    const bytes = fs.readFileSync(zip);
+    expect(bytes.readUInt32LE(0)).toBe(0x04034b50);
+    const bundled = extractEmbeddedWebBundle(bytes);
+    expect(bundled.get('index.html')).toEqual(nativeResources.get('index.html'));
+    expect(bundled.get('assets/fixture.wasm')).toEqual(nativeResources.get('assets/fixture.wasm'));
+    expect(bundled.get('main.js')!.toString().split(NATIVE_FRONTEND_PATCH_MARKER)).toHaveLength(2);
+    expect(bundled.get('main.js')!.toString().split(NATIVE_SELECTION_PATCH_MARKER)).toHaveLength(2);
+    expect(asar.statFile(path.join(f.resources, 'app.asar'), path.normalize(NATIVE_WEB_BUNDLE_FILE)).unpacked).toBe(
+      true,
+    );
+    expect(asar.extractFile(path.join(f.resources, 'app.asar'), path.normalize(NATIVE_WEB_BUNDLE_FILE))).toEqual(bytes);
+    expect(readArchive(f.resources, 'dist/languageServer.js')).toContain(
+      JSON.stringify(`app.asar.unpacked/${NATIVE_WEB_BUNDLE_FILE}`),
+    );
+    expect(fs.readFileSync(path.join(f.resources, 'bin/language_server.exe'))).toEqual(originalBinary);
+    const repeatedPlan = preflight(f);
+    expect(repeatedPlan.vendorFiles.binary).not.toBe(path.join(f.resources, 'bin/language_server.exe'));
+    expect(repeatedPlan.nativeWebBundle.bytes).toEqual(bytes);
+    await deploy(f);
+    expect(fs.readFileSync(zip)).toEqual(bytes);
+    await deploy({ resources: f.resources, restore: true });
+    expect(fingerprint(f.resources)).toEqual(before);
+    expect(fs.existsSync(zip)).toBe(false);
+    expectNoRestoreData(f.resources);
+  });
+
+  it('reads the controlled ZIP through startup args after moving the entire fixture application', async () => {
+    const f = await fixture();
+    await deploy(f);
+    const movedResources = path.resolve(f.root, 'Final App With Spaces', 'resources');
+    expect(path.dirname(path.dirname(movedResources))).toBe(path.resolve(f.root));
+    expect(path.resolve(f.resources)).toBe(path.resolve(f.root, 'App With Spaces', 'resources'));
+    fs.mkdirSync(path.dirname(movedResources));
+    fs.renameSync(f.resources, movedResources);
+    const context: any = {
+      __dirname: path.join(movedResources, 'app.asar', 'dist'),
+      require: (name: string) => {
+        if (name === 'node:path') return path;
+        expect(name).toBe('./modelPatch/proxy');
+        return { startProxy: async () => 61001 };
+      },
+    };
+    // Evaluate only the authored startup fixture, never the vendor frontend kept inside its ZIP.
+    runInNewContext(readArchive(movedResources, 'dist/languageServer.js'), context);
+    const result = await context.startLanguageServer(60123, 'fixture-csrf');
+    const bundle = result.args[result.args.indexOf('--web_bundle_path') + 1];
+    expect(bundle).toBe(path.join(movedResources, 'app.asar.unpacked', NATIVE_WEB_BUNDLE_FILE));
+    expect(extractEmbeddedWebBundle(fs.readFileSync(bundle)).get('main.js')!.toString()).toContain(
+      NATIVE_FRONTEND_PATCH_MARKER,
+    );
+  });
+
+  it('includes the controlled ZIP in integrity checks and refuses to overwrite external changes', async () => {
+    const f = await fixture();
+    await deploy(f);
+    put(path.join(f.resources, 'app.asar.unpacked', NATIVE_WEB_BUNDLE_FILE), 'externally changed ZIP');
+    const changed = fingerprint(f.resources);
+    await expect(deploy({ resources: f.resources, restore: true })).rejects.toThrow('RESTORE_REFUSED');
+    expect(fingerprint(f.resources)).toEqual(changed);
+  });
+
+  it.each(['missing binary', 'unknown ZIP', 'unknown main', 'missing selection contract'])(
+    'fails closed for %s before writing state',
+    async (kind) => {
+      const f = await fixture();
+      const binary = path.join(f.resources, 'bin/language_server.exe');
+      if (kind === 'missing binary') fs.unlinkSync(binary);
+      else if (kind === 'unknown ZIP') put(binary, 'MZ no embedded frontend');
+      else if (kind === 'missing selection contract') put(binary, createWebBundleZip(new Map([
+        ['main.js', Buffer.from(nativeMain.replace(nativeSelectionContracts, ''))],
+      ])));
+      else put(binary, createWebBundleZip(new Map([['main.js', Buffer.from('function unknownFrontend() {}')]])));
+      const before = fingerprint(f.resources);
+      await expect(deploy({ ...f, check: true })).rejects.toThrow(kind === 'missing selection contract'
+        ? 'UNSUPPORTED_NATIVE_SELECTION_FRONTEND' : 'UNSUPPORTED_NATIVE_FRONTEND');
+      expect(fingerprint(f.resources)).toEqual(before);
+      expectNoRestoreData(f.resources);
+    },
+  );
+
+  it('loads the packaged YAML parser and provider config independently of the repository node_modules', async () => {
+    const f = await fixture();
+    put(path.join(f.dist, 'providerConfig.js'), compileSource('providerConfig.js'));
+    await deploy(f);
+    const extracted = path.join(f.root, 'isolated-output');
+    asar.extractAll(path.join(f.resources, 'app.asar'), extracted);
+    const addon = path.join(extracted, 'dist/modelPatch');
+    const load = createRequire(path.join(addon, 'fixture.cjs'));
+    expect(load.resolve('yaml')).toBe(path.join(addon, 'node_modules/yaml/dist/index.js'));
+    const yaml = load('yaml');
+    const source = '# keep comment\nproviders: {}\nrouting:\n  defaultTarget: origin\n  rules: []\n';
+    expect(yaml.parseDocument(source).toJSON().routing.defaultTarget).toBe('origin');
+    const config = load('./providerConfig.js');
+    expect(config.parseProviderConfig('schemaVersion: 1\n' + source).config.routing.defaultTarget).toBe('origin');
+    const util = load('yaml/util');
+    expect(typeof util.createNode).toBe('function');
+    const privateFiles = planRuntimeDependencies();
+    expect(privateFiles.has('dist/modelPatch/node_modules/yaml/LICENSE')).toBe(true);
+    expect(privateFiles.has('dist/modelPatch/node_modules/yaml/dist/schema/yaml-1.1/schema.js')).toBe(true);
+    expect(
+      [...privateFiles.keys()].some(
+        (name) => name.includes('.pnpm') || name.endsWith('.map') || name.endsWith('.d.ts'),
+      ),
+    ).toBe(false);
+  });
+
+  it('rejects a YAML package whose runtime closure is incomplete', async () => {
+    const f = await fixture();
+    const yaml = path.join(f.root, 'incomplete-yaml');
+    put(
+      path.join(yaml, 'package.json'),
+      JSON.stringify({
+        name: 'yaml',
+        version: '2.9.1',
+        type: 'commonjs',
+        main: './dist/index.js',
+        exports: { '.': { node: './dist/index.js' } },
+      }),
+    );
+    put(path.join(yaml, 'LICENSE'), 'fixture license');
+    put(path.join(yaml, 'dist/index.js'), "require('./missing.js');");
+    expect(() => planRuntimeDependencies(yaml)).toThrow('DEPENDENCY_MISSING');
+    put(path.join(yaml, 'dist/index.js'), "require('not-a-builtin');");
+    expect(() => planRuntimeDependencies(yaml)).toThrow('DEPENDENCY_MISSING');
+  });
+
+  it('refuses unsafe resources and preserves deterministic ZIP bytes', () => {
+    const first = createWebBundleZip(nativeResources);
+    expect(createWebBundleZip(new Map([...nativeResources].reverse()))).toEqual(first);
+    const vector = createWebBundleZip(new Map([['main.js', Buffer.from('123456789')]]));
+    expect(vector.readUInt32LE(14)).toBe(0xcbf43926); // Standard CRC-32 test vector.
+    const end = vector.length - 22;
+    const directory = vector.readUInt32LE(end + 16);
+    expect(vector.readUInt32LE(directory)).toBe(0x02014b50);
+    expect(vector.readUInt32LE(directory + 16)).toBe(0xcbf43926);
+    expect(vector.readUInt32LE(directory + 42)).toBe(0);
+    expect(() => createWebBundleZip(new Map([['../main.js', Buffer.from(nativeMain)]]))).toThrow(
+      'UNSUPPORTED_NATIVE_FRONTEND',
+    );
+    expect(() => planNativeWebBundle(Buffer.from('unknown native version'))).toThrow('UNSUPPORTED_NATIVE_FRONTEND');
+  });
 });
 
 describe('standalone deployment with real ASAR fixtures', () => {
@@ -161,9 +350,8 @@ describe('standalone deployment with real ASAR fixtures', () => {
   it('includes every relative runtime dependency in the deployed addon', () => {
     const packaged = new Set(REQUIRED_BUILD_FILES);
     for (const file of REQUIRED_BUILD_FILES) {
-      const filename = path.resolve('dist', file);
-      expect(fs.existsSync(filename), `Run npm run build: ${file}`).toBe(true);
-      const contents = fs.readFileSync(filename, 'utf8');
+      // In-memory emission checks the current source closure without building or changing dist.
+      const contents = compileSource(file);
       for (const match of contents.matchAll(/require\(["'](\.[^"']+)["']\)/g)) {
         let dependency = path.posix.normalize(path.posix.join(path.posix.dirname(file), match[1]));
         if (!dependency.endsWith('.js')) dependency += '.js';
@@ -570,15 +758,22 @@ describe('standalone deployment with real ASAR fixtures', () => {
     expectNoRestoreData(f.resources);
   });
 
-  it.each(['proxy/listen.js', 'customIpc.js', 'customPreload.js', 'desktop.js'])(
-    'rejects an incomplete build missing %s',
-    async (filename) => {
-      const f = await fixture();
-      fs.unlinkSync(path.join(f.dist, filename));
-      await expect(deploy(f)).rejects.toThrow('BUILD_MISSING');
-      expectNoRestoreData(f.resources);
-    },
-  );
+  it.each([
+    'proxy/listen.js',
+    'customIpc.js',
+    'customPreload.js',
+    'desktop.js',
+    'providerConfig.js',
+    'providerIdentityMigration.js',
+    'providerManagerUi.js',
+    'sessionModelSnapshots.js',
+    'proxy/translators/responses.js',
+  ])('rejects an incomplete build missing %s', async (filename) => {
+    const f = await fixture();
+    fs.unlinkSync(path.join(f.dist, filename));
+    await expect(deploy(f)).rejects.toThrow('BUILD_MISSING');
+    expectNoRestoreData(f.resources);
+  });
 });
 
 describe('optional fixed-port Windows language-server patch', () => {

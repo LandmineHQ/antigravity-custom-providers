@@ -9,6 +9,7 @@ import { createModelManager, modelListUrl, requestJson } from '../modelManagemen
 import { GoogleLoginOptions } from '../googleOAuth';
 import { GoogleAccount, acquireGoogleAccount, getGooglePoolStatus, resetGoogleAccountState } from '../googleAccounts';
 import { detectModelCapabilities } from '../proxy/modelUtils';
+import { validateCustomModel } from '../schemaValidator';
 
 const codec = {
   encryptString: (value: string) => `test:${Buffer.from(value).toString('base64')}`,
@@ -1044,14 +1045,37 @@ describe('model storage and compatibility', () => {
     expect(manager.store.list()).toEqual([]);
   });
 
-  it('retargets fallback references on rename and removes deleted references', () => {
+  it('keeps legacy fallback values readable for migration but rejects them in normal saves and imports', () => {
     const { manager } = setup();
-    manager.store.save(entry);
-    manager.store.save({ ...entry, name: 'models/other', fallbackModels: [entry.name] });
-    manager.store.save({ ...manager.store.list()[0], originalName: entry.name, name: 'models/new' });
-    expect(manager.store.read()[1].fallbackModels).toEqual(['models/new']);
-    manager.store.delete('models/new');
-    expect(manager.store.read()[0].fallbackModels).toEqual([]);
+    const legacy = {
+      ...entry,
+      fallbackModel: 'models/singular-backup',
+      fallbackModels: ['models/backup'],
+    };
+    fs.writeFileSync(manager.store.filename, JSON.stringify({ models: [legacy] }));
+    const before = fs.readFileSync(manager.store.filename, 'utf8');
+    expect(manager.store.read()[0]).toMatchObject({
+      fallbackModel: 'models/singular-backup',
+      fallbackModels: ['models/backup'],
+    });
+    expect(() => manager.store.save({ ...manager.store.list()[0], displayName: 'Edited' })).toThrow(/fallback/);
+    expect(fs.readFileSync(manager.store.filename, 'utf8')).toBe(before);
+
+    for (const [field, value] of [
+      ['fallbackModels', ['models/backup']],
+      ['fallbackModel', 'models/backup'],
+    ] as const) {
+      expect(validateCustomModel({ ...entry, [field]: value })).toMatchObject({
+        valid: false,
+        error: expect.stringContaining(field),
+      });
+      expect(() => manager.store.import([{ ...entry, name: 'models/imported', [field]: value }])).toThrow(/fallback/);
+      expect(fs.readFileSync(manager.store.filename, 'utf8')).toBe(before);
+    }
+  });
+
+  it('accepts the OpenAI Responses API format in model schema validation', () => {
+    expect(validateCustomModel({ ...entry, apiFormat: 'openai-responses' })).toEqual({ valid: true });
   });
 
   it('does not accept a masked or foreign encrypted key for a new model', () => {
@@ -1508,45 +1532,15 @@ describe('provider discovery and saved credentials', () => {
   ])('normalizes model discovery path %s', (url, format, expected) => expect(modelListUrl(url, format)).toBe(expected));
 });
 
-describe('authenticated gateway integration', () => {
-  it('imports gateway aliases, encrypts the token, and keeps secrets out of the renderer', async () => {
-    const url = await server((req, res) => {
-      expect(req.url).toBe('/models');
-      expect(req.headers.authorization).toBe('Bearer gateway-secret');
-      res.end(
-        JSON.stringify({
-          models: [
-            {
-              name: 'models/fast',
-              displayName: 'Fast',
-              contextWindow: 8192,
-              supportsVision: false,
-              supportsThinking: true,
-            },
-          ],
-        }),
-      );
-    });
+describe('model manager API surface', () => {
+  it('does not expose gateway management actions or create a gateway connection file', () => {
     const { directory, manager } = setup();
-    await expect(manager.importGatewayModels({ url, token: 'gateway-secret', dashboardUrl: url })).resolves.toEqual({
-      success: true,
-      count: 1,
-    });
-    const model = manager.store.list()[0];
-    expect(model).toMatchObject({
-      provider: 'google',
-      apiFormat: 'google',
-      externalModelName: 'fast',
-      apiUrl: `${url}/v1beta`,
-      apiKey: '********',
-    });
-    expect(model).toMatchObject({ gateway: true, contextWindow: 8192, supportsVision: false, supportsThinking: true });
-    expect(manager.getGateway().token).toBe('********');
-    expect(fs.readFileSync(path.join(directory, 'gateway_connection.json'), 'utf8')).not.toContain('gateway-secret');
-    expect((await manager.testGateway()).success).toBe(true);
-    expect(() => manager.saveGateway({ url: 'https://different.test', token: '********' })).toThrow('new gateway');
+    for (const action of ['getGateway', 'saveGateway', 'testGateway', 'importGatewayModels', 'openDashboard'])
+      expect(manager).not.toHaveProperty(action);
+    expect(fs.existsSync(path.join(directory, 'gateway_connection.json'))).toBe(false);
   });
-
+});
+describe('model management credentials', () => {
   it('fails closed when local credential decryption fails', async () => {
     const { directory } = setup();
     const manager = createModelManager(

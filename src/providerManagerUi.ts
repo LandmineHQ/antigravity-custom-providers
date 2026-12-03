@@ -1,0 +1,766 @@
+/** Browser-only, transport-neutral provider management. No Node APIs or runtime module dependencies. */
+import type {
+  ProviderConfig, ProviderRecord, ProviderModel, ProviderApi, ReasoningEffort, RoutingTarget,
+} from './providerConfig';
+import type { ProviderMergeConflict } from './providerConfigMerge';
+
+export interface ProviderManagerState {
+  mode: 'providers' | 'legacy';
+  revision: string;
+  config?: ProviderConfig;
+  diagnostics?: { message?: string; path?: string; code?: string }[];
+  status?: 'missing' | 'current' | 'stale';
+  canInitialize?: boolean;
+  error?: string;
+  credentials?: Record<string, { hasSavedApiKey: boolean; headerNames: string[]; revision: string }>;
+  refresh?: unknown;
+}
+export interface ProviderManagerController { destroy(): void; reload(): Promise<void>; }
+type Invoke = (action: string, payload?: any) => Promise<any>;
+type Edit = { providerId: string; provider: ProviderRecord };
+type Resolution = 'local' | 'server';
+type ConflictField = ProviderMergeConflict & {
+  id: string; local: unknown; server: unknown; localDeleted: boolean; serverDeleted: boolean;
+};
+type Rebase = {
+  base: Edit | null; latest: Edit | null; incoming: Edit | null;
+  choices: Record<string, Resolution>; fields: ConflictField[]; deferred?: boolean;
+};
+type HeaderDraft = { name: string; value: string; existing: boolean };
+type Draft = Edit & {
+  base: Edit | null; dirty: boolean; apiKey: string; removeKey: boolean;
+  headers: HeaderDraft[]; headerPatch: Record<string, string>; clearHeaders: boolean;
+  credentialRevision?: string; jsonErrors: Record<string, string>; jsonDrafts: Record<string, string>;
+  rebase?: Rebase;
+};
+type Preview = { kind: 'migration' | 'import'; token: string; value: any; config?: ProviderConfig; ids: Record<string, string> };
+const APIS: ProviderApi[] = ['openai-completions', 'openai-responses', 'anthropic-messages', 'google-generative-ai'];
+const EFFORTS: ReasoningEffort[] = ['off', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'];
+const copy = <T>(value: T): T => JSON.parse(JSON.stringify(value));
+const own = (value: object, key: string): boolean => Object.prototype.hasOwnProperty.call(value, key);
+const equal = (left: unknown, right: unknown): boolean => JSON.stringify(left) === JSON.stringify(right);
+const secretField = /^(?:api[-_]?key|access[-_]?token|refresh[-_]?token|client[-_]?secret|password|authorization|proxy-authorization|x-api-key|x-goog-api-key|cookie|set-cookie|secrets)$/i;
+const sameId = (left: string, right: string): boolean => left.toLowerCase() === right.toLowerCase();
+
+/** Browser counterpart of providerConfigMerge: preserve server fields and match models by UUID.
+ * Keep this self-contained: the service merge module depends on node:util. */
+function rebaseProviderEdit(base: Edit | null, latest: Edit | null, incoming: Edit | null,
+  choices: Record<string, Resolution>): { value: Edit | null; fields: ConflictField[] } {
+  const absent = Symbol('absent'), fields: ConflictField[] = [];
+  const record = (value: unknown): value is Record<string, unknown> =>
+    value !== null && typeof value === 'object' && !Array.isArray(value);
+  const clone = (value: unknown): unknown => value === absent ? absent : copy(value);
+  const property = (value: Record<string, unknown>, key: string): unknown => own(value, key) ? value[key] : absent;
+  function same(left: unknown, right: unknown): boolean {
+    if (left === right) return true;
+    if (Array.isArray(left) && Array.isArray(right)) return left.length === right.length && left.every((value, index) => same(value, right[index]));
+    if (!record(left) || !record(right)) return false;
+    const keys = Object.keys(left);
+    return keys.length === Object.keys(right).length && keys.every((key) => own(right, key) && same(left[key], right[key]));
+  }
+  function conflict(live: unknown, draft: unknown, path: string, keys: string[]): unknown {
+    // Structural keys avoid ambiguity when an extension property itself contains a dot.
+    const id = JSON.stringify(keys);
+    fields.push({ id, path: path || 'provider', kind: live === absent || draft === absent ? 'delete/edit' : 'edit/edit',
+      local: draft === absent ? null : clone(draft), server: live === absent ? null : clone(live),
+      localDeleted: draft === absent, serverDeleted: live === absent });
+    return clone(choices[id] === 'local' ? draft : live);
+  }
+  function models(previous: unknown[], live: unknown[], draft: unknown[], path: string, keys: string[]): unknown[] {
+    const index = (items: unknown[]) => {
+      const entries = new Map<string, unknown>();
+      for (const item of items) {
+        if (!record(item) || typeof item.recordId !== 'string' || entries.has(item.recordId.toLowerCase()))
+          throw new Error('模型记录缺少唯一 UUID，无法安全合并。');
+        entries.set(item.recordId.toLowerCase(), item);
+      }
+      return entries;
+    };
+    const old = index(previous), now = index(live), next = index(draft), merged = new Map<string, unknown>();
+    for (const id of new Set([...old.keys(), ...now.keys(), ...next.keys()])) {
+      const result = merge(old.has(id) ? old.get(id) : absent, now.has(id) ? now.get(id) : absent,
+        next.has(id) ? next.get(id) : absent, `${path}[${id}]`, [...keys, id]);
+      if (result !== absent) merged.set(id, result);
+    }
+    const shared = new Set([...old.keys()].filter((id) => now.has(id) && next.has(id) && merged.has(id)));
+    const order = (items: Map<string, unknown>) => [...items.keys()].filter((id) => shared.has(id));
+    const oldOrder = order(old), nowOrder = order(now), nextOrder = order(next);
+    let preferred = now;
+    if (same(nowOrder, oldOrder)) preferred = next;
+    else if (!same(nextOrder, oldOrder) && !same(nowOrder, nextOrder)) {
+      conflict(nowOrder, nextOrder, `${path}.order`, [...keys, 'order']);
+      if (choices[JSON.stringify([...keys, 'order'])] === 'local') preferred = next;
+    }
+    return [...new Set([...preferred.keys(), ...now.keys(), ...next.keys()])].filter((id) => merged.has(id)).map((id) => merged.get(id));
+  }
+  function merge(previous: unknown, live: unknown, draft: unknown, path: string, keys: string[]): unknown {
+    if (same(live, previous)) return clone(draft);
+    if (same(draft, previous) || same(live, draft)) return clone(live);
+    if (previous !== absent && record(previous) && record(live) && record(draft)) {
+      const result: Record<string, unknown> = {};
+      for (const key of new Set([...Object.keys(previous), ...Object.keys(live), ...Object.keys(draft)])) {
+        if (['__proto__', 'prototype', 'constructor'].includes(key)) throw new Error('配置字段不安全，无法合并。');
+        const value = merge(property(previous, key), property(live, key), property(draft, key), path ? `${path}.${key}` : key, [...keys, key]);
+        if (value !== absent) result[key] = value;
+      }
+      return result;
+    }
+    if (path.endsWith('.models') && Array.isArray(previous) && Array.isArray(live) && Array.isArray(draft))
+      return models(previous, live, draft, path, keys);
+    return conflict(live, draft, path, keys);
+  }
+  const value = merge(base === null ? absent : base, latest === null ? absent : latest,
+    incoming === null ? absent : incoming, '', []);
+  return { value: value === absent ? null : value as Edit, fields };
+}
+
+const STYLE = `
+.agy-provider-manager{font:inherit;color:var(--vscode-foreground,CanvasText);background:var(--vscode-editor-background,Canvas);color-scheme:light dark;padding:16px;box-sizing:border-box;line-height:1.45}
+.agy-provider-manager *{box-sizing:border-box}.agy-provider-manager h2{margin:0 0 12px;font-size:1.3em}.agy-provider-manager h3{font-size:1.08em;margin:12px 0}.agy-provider-manager h4{margin:8px 0}.agy-provider-manager p{margin:6px 0 12px}
+.agy-provider-manager .pm-toolbar,.agy-provider-manager .pm-actions{display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin:10px 0}.agy-provider-manager button,.agy-provider-manager input,.agy-provider-manager select,.agy-provider-manager textarea{font:inherit;color:inherit;border:1px solid var(--vscode-input-border,var(--vscode-panel-border,GrayText));border-radius:4px;padding:6px 8px;background:var(--vscode-input-background,Field)}
+.agy-provider-manager button{cursor:pointer;background:var(--vscode-button-secondaryBackground,ButtonFace);color:var(--vscode-button-secondaryForeground,ButtonText)}.agy-provider-manager button:disabled{opacity:.6;cursor:wait}.agy-provider-manager button.pm-primary{background:var(--vscode-button-background,Highlight);color:var(--vscode-button-foreground,HighlightText)}.agy-provider-manager button[aria-current=true]{outline:2px solid var(--vscode-focusBorder,Highlight)}
+.agy-provider-manager .pm-layout{display:grid;grid-template-columns:minmax(160px,220px) minmax(0,1fr);gap:18px}.agy-provider-manager nav{display:flex;flex-direction:column;gap:6px}.agy-provider-manager nav button{text-align:left;overflow-wrap:anywhere}.agy-provider-manager .pm-card,.agy-provider-manager .pm-model,.agy-provider-manager .pm-preview{border:1px solid var(--vscode-panel-border,GrayText);border-radius:6px;padding:12px;margin:8px 0 14px}.agy-provider-manager .pm-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(190px,1fr));gap:10px}.agy-provider-manager label.pm-field{display:flex;flex-direction:column;gap:4px;min-width:0}.agy-provider-manager label.pm-check{display:inline-flex;align-items:center;gap:6px;margin:5px 14px 5px 0}.agy-provider-manager input[type=checkbox]{width:auto;margin:0}.agy-provider-manager textarea{resize:vertical;min-height:84px;width:100%}.agy-provider-manager input,.agy-provider-manager select{min-width:0;max-width:100%}
+.agy-provider-manager .pm-muted{color:var(--vscode-descriptionForeground,GrayText);font-size:.92em}.agy-provider-manager .pm-notice{border-left:3px solid var(--vscode-focusBorder,Highlight);padding:9px 12px;margin:10px 0;white-space:pre-wrap;overflow-wrap:anywhere}.agy-provider-manager .pm-error{border-color:var(--vscode-errorForeground,Mark);color:var(--vscode-errorForeground,CanvasText)}.agy-provider-manager .pm-warning{border-color:var(--vscode-editorWarning-foreground,Mark)}.agy-provider-manager details{margin:10px 0}.agy-provider-manager summary{cursor:pointer;font-weight:600}.agy-provider-manager .pm-effort{display:grid;grid-template-columns:130px minmax(100px,1fr);gap:8px;align-items:center}.agy-provider-manager .pm-rule{display:grid;grid-template-columns:minmax(120px,1fr) minmax(180px,2fr) auto;gap:8px;align-items:center;margin:8px 0}.agy-provider-manager .pm-header{display:grid;grid-template-columns:minmax(100px,1fr) minmax(100px,2fr) auto;gap:8px;margin:8px 0}.agy-provider-manager pre{white-space:pre-wrap;overflow-wrap:anywhere}.agy-provider-manager [hidden]{display:none!important}@media(max-width:650px){.agy-provider-manager .pm-layout{grid-template-columns:1fr}.agy-provider-manager nav{flex-direction:row;flex-wrap:wrap}.agy-provider-manager .pm-rule{grid-template-columns:1fr}.agy-provider-manager .pm-header{grid-template-columns:1fr}}
+`;
+
+/** Mount into an explicit host element; invoke may use local IPC or an authenticated remote transport. */
+export function mountProviderManager(
+  root: HTMLElement,
+  invoke: Invoke,
+  options: { onChanged?: () => void } = {},
+): ProviderManagerController {
+  const document = root.ownerDocument;
+  const container = document.createElement('section'); container.className = 'agy-provider-manager';
+  container.setAttribute('aria-label', 'Provider 管理'); root.append(container);
+  let state: ProviderManagerState | undefined, active: string | null = null, pending: string | null | undefined;
+  let disposed = false, busy = false, request = 0, error = '', info = '', deletePending = false;
+  let preview: Preview | undefined, importYaml = '', importMode: 'merge' | 'replace' = 'merge', importScope = '';
+  let exportYaml: string | undefined, discovered: { id: string; name?: string }[] = [], discoveryOwner = '';
+  let discoverySelected = new Set<string>(), discoverySearch = '';
+  const drafts = new Map<string, Draft>();
+  const openDetails = new Set<string>();
+
+  function element<K extends keyof HTMLElementTagNameMap>(tag: K, text?: string, className?: string): HTMLElementTagNameMap[K] {
+    const result = document.createElement(tag);
+    if (text !== undefined) result.textContent = text;
+    if (className) result.className = className;
+    return result;
+  }
+  function button(text: string, action: string, run: () => void | Promise<unknown>, primary = false): HTMLButtonElement {
+    const result = element('button', text, primary ? 'pm-primary' : ''); result.type = 'button';
+    result.dataset.action = action; result.disabled = busy;
+    result.addEventListener('click', () => { if (!busy && !disposed) void run(); }); return result;
+  }
+  function input(parent: HTMLElement, label: string, field: string, value: unknown,
+    changed: (value: string) => void, type = 'text'): HTMLInputElement {
+    const wrapper = element('label', undefined, 'pm-field'); wrapper.append(element('span', label));
+    const control = element('input'); control.type = type; control.name = field; control.dataset.field = field;
+    control.value = value === undefined || value === null ? '' : String(value);
+    if (type === 'password') { control.autocomplete = 'new-password'; control.spellcheck = false; }
+    control.addEventListener('input', () => changed(control.value)); wrapper.append(control); parent.append(wrapper); return control;
+  }
+  function check(parent: HTMLElement, label: string, field: string, checked: boolean,
+    changed: (value: boolean) => void): HTMLInputElement {
+    const wrapper = element('label', undefined, 'pm-check'), control = element('input');
+    control.type = 'checkbox'; control.name = field; control.dataset.field = field; control.checked = checked;
+    control.addEventListener('change', () => changed(control.checked)); wrapper.append(control, document.createTextNode(label));
+    parent.append(wrapper); return control;
+  }
+  function select(parent: HTMLElement, label: string, field: string, value: string,
+    entries: { value: string; label: string; disabled?: boolean }[], changed: (value: string) => void): HTMLSelectElement {
+    const wrapper = element('label', undefined, 'pm-field'), control = element('select');
+    wrapper.append(element('span', label)); control.name = field; control.dataset.field = field;
+    entries.forEach((entry) => { const option = element('option', entry.label); option.value = entry.value;
+      option.disabled = !!entry.disabled; control.append(option); });
+    control.value = value; control.addEventListener('change', () => changed(control.value));
+    wrapper.append(control); parent.append(wrapper); return control;
+  }
+  function notice(parent: HTMLElement, text: string, warning = false): HTMLElement {
+    const value = element('div', text, `pm-notice${warning ? ' pm-warning' : ''}`); parent.append(value); return value;
+  }
+  function cleanMessage(value: unknown): string {
+    let message = value instanceof Error ? value.message : typeof value === 'string' ? value : '操作失败，请重试。';
+    for (const draft of drafts.values()) for (const secret of [draft.apiKey, ...draft.headers.map((header) => header.value)]) {
+      if (secret) message = message.split(secret).join('[已隐藏]');
+    }
+    return message;
+  }
+  async function call(action: string, payload?: any): Promise<any> {
+    const result = await invoke(`storage:providers-${action}`, payload);
+    if (result?.success === false) {
+      const conflicts: ProviderMergeConflict[] = Array.isArray(result.conflicts) ? result.conflicts.filter((item: any) =>
+        typeof item?.path === 'string' && ['edit/edit', 'delete/edit'].includes(item.kind)) : [];
+      const paths = conflicts.map((item) => item.path).join('、');
+      throw Object.assign(new Error(`${cleanMessage(result.error)}${paths ? `\n冲突：${paths}。草稿已保留。` : ''}`), { conflicts });
+    }
+    return result;
+  }
+  function mark(draft: Draft): void {
+    draft.dirty = true;
+    const badge = container.querySelector<HTMLElement>('[data-draft-status]'); if (badge) badge.textContent = '有未保存修改';
+  }
+  function draftFor(recordId: string): Draft | undefined {
+    const existing = drafts.get(recordId); if (existing) return existing;
+    const entry = Object.entries(state?.config?.providers || {}).find(([, provider]) => provider.recordId === recordId);
+    if (!entry) return undefined;
+    const credential = state?.credentials?.[recordId], base = { providerId: entry[0], provider: copy(entry[1]) };
+    const result: Draft = { ...copy(base), base, dirty: false, apiKey: '', removeKey: false,
+      headers: (credential?.headerNames || []).map((name) => ({ name, value: '', existing: true })),
+      headerPatch: {}, clearHeaders: false, credentialRevision: credential?.revision, jsonErrors: {}, jsonDrafts: {} };
+    drafts.set(recordId, result); return result;
+  }
+  function adopt(next: ProviderManagerState): void {
+    state = copy(next);
+    // Unchanged cards follow new server state. Dirty cards keep their original merge base and all input.
+    for (const [id, draft] of drafts) if (!draft.dirty) drafts.delete(id);
+    if (active && !drafts.has(active) && !Object.values(state.config?.providers || {}).some((provider) => provider.recordId === active)) active = null;
+    if (!active) active = Object.values(state.config?.providers || {})[0]?.recordId || null;
+  }
+  async function reload(): Promise<void> {
+    const version = ++request;
+    try {
+      const next = await call('get'); if (disposed || version !== request) return;
+      adopt(next); error = ''; render();
+    } catch (failure) { if (!disposed && version === request) { error = cleanMessage(failure); render(); } }
+  }
+  async function prepareRebase(draft: Draft, base: Edit | null, incoming: Edit | null): Promise<void> {
+    const next = await call('get');
+    if (disposed) return;
+    if (next?.mode !== 'providers' || !next.config?.providers) throw new Error('无法读取最新 Provider 配置；草稿已保留，请重试。');
+    const entries = Object.entries(next.config.providers as Record<string, ProviderRecord>)
+      .filter(([, provider]) => sameId(provider.recordId, draft.provider.recordId));
+    if (entries.length > 1) throw new Error('服务器存在重复 Provider UUID，无法安全合并。');
+    const latest = entries.length ? { providerId: entries[0][0], provider: copy(entries[0][1]) } : null;
+    const result = rebaseProviderEdit(base, latest, incoming, {});
+    draft.rebase = { base: copy(base), latest, incoming: copy(incoming), choices: {}, fields: result.fields };
+    draft.dirty = true; deletePending = false; adopt(next);
+  }
+  async function mutate(action: string, payload: any, draft?: Draft): Promise<boolean> {
+    if (busy || disposed) return false;
+    busy = true; ++request; error = ''; info = '正在保存…';
+    container.querySelectorAll<HTMLInputElement | HTMLButtonElement | HTMLSelectElement | HTMLTextAreaElement>('input,button,select,textarea')
+      .forEach((control) => { control.disabled = true; });
+    try {
+      const result = await call(action, payload);
+      const next = result?.config && result?.mode ? result : await call('get');
+      if (disposed) return false;
+      adopt(next); info = '已保存';
+      try { options.onChanged?.(); } catch { /* A host callback cannot undo a committed edit. */ }
+      return true;
+    } catch (failure) {
+      if (!disposed) {
+        error = cleanMessage(failure); info = '';
+        if (draft && (failure as { conflicts?: ProviderMergeConflict[] })?.conflicts?.length) {
+          try { await prepareRebase(draft, payload.base, action === 'delete' ? null : payload.draft); }
+          catch (refreshFailure) { error += `\n${cleanMessage(refreshFailure)}`; }
+        }
+      }
+      return false;
+    }
+    finally { busy = false; if (!disposed) render(); }
+  }
+  function uuid(): string {
+    const crypto = document.defaultView?.crypto || globalThis.crypto;
+    if (!crypto?.randomUUID) throw new Error('当前环境缺少安全 UUID 支持，无法创建记录。');
+    return crypto.randomUUID();
+  }
+  function newModel(id = '', name?: string): ProviderModel {
+    return { recordId: uuid(), id, ...(name ? { name } : {}), nativeRoles: [], reasoningEfforts: false };
+  }
+  function setActive(next: string | null): void {
+    active = next; pending = undefined; deletePending = false; discovered = []; discoveryOwner = ''; error = ''; render();
+  }
+  function switchTo(next: string | null): void {
+    if (next === active) return;
+    if (active && draftFor(active)?.dirty) { pending = next; render(); } else setActive(next);
+  }
+  function addProvider(): void {
+    if (active && draftFor(active)?.dirty) { pending = '__new__'; render(); return; }
+    try {
+      const id = uuid(); let index = 1;
+      while (Object.prototype.hasOwnProperty.call(state?.config?.providers || {}, `provider-${index}`)) index++;
+      drafts.set(id, { providerId: `provider-${index}`, provider: { recordId: id,
+        baseURL: '', api: 'openai-completions', models: [] }, base: null, dirty: true, apiKey: '', removeKey: false,
+        headers: [], headerPatch: {}, clearHeaders: false, jsonErrors: {}, jsonDrafts: {} }); setActive(id);
+    } catch (failure) { error = cleanMessage(failure); render(); }
+  }
+  function finishSwitch(next: string | null): void { if (next === '__new__') { active = null; addProvider(); } else setActive(next); }
+  function validate(draft: Draft): string[] {
+    const problems = Object.values(draft.jsonErrors);
+    if (!/^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(draft.providerId) || ['__proto__', 'constructor', 'prototype'].includes(draft.providerId))
+      problems.push('Provider ID 只能使用字母、数字、点、下划线和连字符。');
+    const other = state?.config?.providers[draft.providerId];
+    if (other && other.recordId !== draft.provider.recordId) problems.push('该 Provider ID 已被另一记录使用。');
+    try { const url = new URL(draft.provider.baseURL);
+      if (!['https:', 'http:'].includes(url.protocol) || url.username || url.password
+        || [...url.searchParams.keys()].some((key) => /key|token|secret|signature/i.test(key))) throw new Error();
+    } catch { problems.push('请输入有效且不含密钥的 HTTP(S) Base URL。'); }
+    if (draft.provider.apiKeyEnv && !/^[A-Za-z_][A-Za-z0-9_]*$/.test(draft.provider.apiKeyEnv)) problems.push('环境变量名称无效。');
+    function numbers(value: Record<string, unknown>, label: string): void {
+      for (const field of ['contextWindow', 'maxTokens', 'timeout']) if (value[field] !== undefined
+        && (!Number.isSafeInteger(value[field]) || Number(value[field]) < 1))
+        problems.push(`${label}的 ${field} 必须为正整数。`);
+      if (value.maxRetries !== undefined && (!Number.isSafeInteger(value.maxRetries)
+        || Number(value.maxRetries) < 0 || Number(value.maxRetries) > 5)) problems.push(`${label}的 maxRetries 必须为 0..5 的整数。`);
+    }
+    numbers(draft.provider, 'Provider');
+    draft.provider.models.forEach((model, index) => {
+      const name = `模型 ${index + 1}`;
+      if (!model.id || model.id !== model.id.trim() || /[\u0000-\u001f\u007f]/.test(model.id)) problems.push(`${name}需要有效的上游 Model ID。`);
+      numbers(model, name);
+      const efforts = model.reasoningEfforts;
+      if (efforts) for (const [effort, wire] of Object.entries(efforts))
+        if (effort !== 'off' && (typeof wire !== 'string' || !wire.trim())) problems.push(`${name}的 ${effort} 需要 wire 值。`);
+      if (model.defaultReasoningEffort && (!efforts || !own(efforts, model.defaultReasoningEffort))) problems.push(`${name}的默认 effort 已不可用，请选择有效档位。`);
+    });
+    for (const header of draft.headers) if ((header.name || header.value) &&
+      (!/^[!#$%&'*+.^_`|~0-9A-Za-z-]+$/.test(header.name) || ['__proto__', 'constructor', 'prototype'].includes(header.name)))
+      problems.push('请求头名称无效。');
+    for (const [name, value] of Object.entries(draft.headerPatch)) {
+      if (!/^[!#$%&'*+.^_`|~0-9A-Za-z-]+$/.test(name) || ['__proto__', 'constructor', 'prototype'].includes(name)) problems.push('请求头名称无效。');
+      if (/[\r\n]/.test(value)) problems.push('请求头值不能包含换行。');
+    }
+    function inspect(value: unknown): void {
+      if (!value || typeof value !== 'object') return;
+      for (const [key, item] of Object.entries(value)) {
+        if (secretField.test(key) || /fallback/i.test(key)) problems.push('配置中包含秘密字段或已移除的备用链，请改用独立凭据表单。');
+        inspect(item);
+      }
+    }
+    inspect(draft.provider); return [...new Set(problems)];
+  }
+  async function save(draft: Draft): Promise<boolean> {
+    if (draft.rebase) { error = '请先明确选择冲突字段，或暂不处理。'; render(); return false; }
+    const problems = validate(draft);
+    if (problems.length) { error = problems.join('\n'); render(); return false; }
+    const credentials: { apiKey?: string | null; headers?: Record<string, string> | null } = {};
+    if (draft.removeKey) credentials.apiKey = null; else if (draft.apiKey) credentials.apiKey = draft.apiKey;
+    if (draft.clearHeaders) credentials.headers = null;
+    else if (Object.keys(draft.headerPatch).length) credentials.headers = copy(draft.headerPatch);
+    const payload = { base: draft.base ? copy(draft.base) : null,
+      draft: { providerId: draft.providerId, provider: copy(draft.provider) },
+      ...(Object.keys(credentials).length ? { credentials, credentialRevision: draft.credentialRevision } : {}) };
+    const success = await mutate('save', payload, draft);
+    if (success) { drafts.delete(draft.provider.recordId); error = ''; render(); } return success;
+  }
+  function optionalText(draft: Draft, object: Record<string, unknown>, key: string, value: string): void {
+    if (value === '') delete object[key]; else object[key] = value; mark(draft);
+  }
+  function advanced(parent: HTMLElement, draft: Draft, object: Record<string, unknown>, prefix: string): void {
+    const details = element('details'), summary = element('summary', '高级：超时、同模型重试与额外请求参数'); details.append(summary);
+    details.dataset.section = `${String(object.recordId)}-advanced`;
+    const grid = element('div', undefined, 'pm-grid'); details.append(grid);
+    for (const [key, label] of [['timeout', '超时（毫秒）'], ['maxRetries', '同模型重试次数（0..5）']] as const) {
+      if (key !== 'maxRetries' && object[key] !== undefined && typeof object[key] !== 'number') {
+        details.append(element('p', `${label}已有扩展配置，未修改时会完整保留。`, 'pm-muted')); continue;
+      }
+      const control = input(grid, label, `${prefix}-${key}`, object[key], (value) => {
+        if (value === '') delete object[key]; else object[key] = Number(value); mark(draft);
+      }, 'number'); control.min = key === 'maxRetries' ? '0' : '1'; control.step = '1';
+      if (key === 'maxRetries') control.max = '5';
+    }
+    const wrapper = element('label', undefined, 'pm-field'); wrapper.append(element('span', '额外请求参数 extraBody（JSON 对象）'));
+    const area = element('textarea'); area.dataset.field = `${prefix}-extraBody`; area.name = `${prefix}-extraBody`;
+    const jsonKey = `${String(object.recordId)}-extraBody`;
+    area.value = draft.jsonDrafts[jsonKey] ?? (object.extraBody === undefined ? '' : JSON.stringify(object.extraBody, null, 2));
+    area.addEventListener('input', () => {
+      mark(draft); draft.jsonDrafts[jsonKey] = area.value; delete draft.jsonErrors[jsonKey];
+      if (!area.value.trim()) { delete object.extraBody; return; }
+      try { const parsed = JSON.parse(area.value); if (!parsed || Array.isArray(parsed) || typeof parsed !== 'object') throw new Error(); object.extraBody = parsed; }
+      catch { draft.jsonErrors[jsonKey] = 'extraBody 必须为有效 JSON 对象。'; }
+    }); wrapper.append(area); details.append(wrapper); parent.append(details);
+  }
+  function modelForm(parent: HTMLElement, draft: Draft, model: ProviderModel, index: number): void {
+    const section = element('section', undefined, 'pm-model'), prefix = `model-${index}`;
+    section.dataset.modelRecordId = model.recordId;
+    const heading = element('div', undefined, 'pm-actions'); heading.append(element('h4', `模型 ${index + 1}`),
+      button('删除此模型', `remove-model-${index}`, () => {
+        delete draft.jsonErrors[`${model.recordId}-extraBody`]; delete draft.jsonDrafts[`${model.recordId}-extraBody`];
+        draft.provider.models.splice(index, 1); mark(draft); render();
+      }));
+    section.append(heading); const grid = element('div', undefined, 'pm-grid'); section.append(grid);
+    input(grid, '上游 Model ID（允许重复）', `${prefix}-id`, model.id, (value) => { model.id = value; mark(draft); });
+    input(grid, '模型显示名称', `${prefix}-name`, model.name, (value) => optionalText(draft, model, 'name', value));
+    for (const [key, label] of [['contextWindow', '上下文窗口'], ['maxTokens', '最大输出 Tokens']] as const) {
+      const control = input(grid, label, `${prefix}-${key}`, model[key], (value) => {
+        if (value === '') delete model[key]; else model[key] = Number(value); mark(draft);
+      }, 'number'); control.min = '1'; control.step = '1';
+    }
+    check(section, '启用模型', `${prefix}-enabled`, model.enabled !== false, (value) => { model.enabled = value; mark(draft); });
+    const capabilities = element('div'); capabilities.append(element('p', '输入能力与角色（新增模型默认不加入角色列表）', 'pm-muted'));
+    for (const item of ['text', 'image'] as const) check(capabilities, item === 'text' ? '文本输入' : '图片输入', `${prefix}-input-${item}`,
+      (model.input || ['text']).includes(item), (value) => {
+        const entries = new Set<'text' | 'image'>(model.input || ['text']); if (value) entries.add(item); else entries.delete(item);
+        model.input = [...entries]; mark(draft);
+      });
+    for (const item of ['orchestrator', 'executor'] as const) check(capabilities, item === 'orchestrator' ? 'Orchestrator' : 'Executor',
+      `${prefix}-role-${item}`, (model.nativeRoles || []).includes(item), (value) => {
+        const roles = new Set(model.nativeRoles || []); if (value) roles.add(item); else roles.delete(item);
+        model.nativeRoles = [...roles]; mark(draft);
+      }); section.append(capabilities);
+    const efforts = element('details'); efforts.dataset.section = `${model.recordId}-efforts`;
+    efforts.append(element('summary', '思考档位与默认 effort'));
+    EFFORTS.forEach((effort) => {
+      const row = element('div', undefined, 'pm-effort'), enabled = !!model.reasoningEfforts && own(model.reasoningEfforts, effort);
+      check(row, effort, `${prefix}-effort-${effort}`, enabled, (value) => {
+        const mapping = model.reasoningEfforts ? { ...model.reasoningEfforts } : {};
+        if (value) mapping[effort] = effort === 'off' ? null : effort; else delete mapping[effort];
+        model.reasoningEfforts = Object.keys(mapping).length ? mapping : false; mark(draft); render();
+      });
+      const wire = input(row, 'API wire 值', `${prefix}-wire-${effort}`,
+        enabled && model.reasoningEfforts ? model.reasoningEfforts[effort] ?? '' : '', (value) => {
+          if (model.reasoningEfforts) model.reasoningEfforts[effort] = effort === 'off' && !value ? null : value; mark(draft);
+        }); wire.disabled = !enabled; wire.placeholder = effort === 'off' ? '留空表示省略参数' : effort; efforts.append(row);
+    });
+    select(efforts, '新会话默认 effort', `${prefix}-default-effort`, model.defaultReasoningEffort || '',
+      [{ value: '', label: '无默认值 / 无思考档位' }, ...EFFORTS.filter((effort) => model.reasoningEfforts && own(model.reasoningEfforts, effort))
+        .map((effort) => ({ value: effort, label: effort }))], (value) => {
+          if (value) model.defaultReasoningEffort = value as ReasoningEffort; else delete model.defaultReasoningEffort; mark(draft);
+        }); section.append(efforts); advanced(section, draft, model, prefix); parent.append(section);
+  }
+  function credentialForm(parent: HTMLElement, draft: Draft): void {
+    const saved = state?.credentials?.[draft.provider.recordId];
+    const key = input(parent, `API Key（${saved?.hasSavedApiKey ? '已保存' : '未保存'}；只写，留空保留）`, 'provider-api-key', draft.apiKey,
+      (value) => { draft.apiKey = value; draft.removeKey = false; mark(draft); }, 'password');
+    key.placeholder = saved?.hasSavedApiKey ? '已保存；不会回显现有密钥' : '留空时使用环境变量';
+    check(parent, '删除已保存 API Key，恢复环境变量认证', 'provider-remove-key', draft.removeKey,
+      (value) => { draft.removeKey = value; if (value) draft.apiKey = ''; mark(draft); render(); });
+    const details = element('details'); details.dataset.section = `${draft.provider.recordId}-headers`;
+    details.append(element('summary', '私密请求头（独立加密保存）'),
+      element('p', '已有值不回显。只提交改动；编辑已有请求头后留空会删除该项。', 'pm-muted'));
+    check(details, '清空全部已保存请求头', 'provider-clear-headers', draft.clearHeaders,
+      (value) => { draft.clearHeaders = value; mark(draft); });
+    draft.headers.forEach((header, index) => {
+      const row = element('div', undefined, 'pm-header');
+      const name = input(row, '请求头名称', `header-${index}-name`, header.name, (value) => {
+        if (header.name) delete draft.headerPatch[header.name]; header.name = value;
+        if (header.name && header.value) draft.headerPatch[header.name] = header.value; mark(draft);
+      }); name.readOnly = header.existing;
+      const value = input(row, header.existing ? '新值（已保存，留空保留至编辑）' : '请求头值', `header-${index}-value`, header.value,
+        (text) => { header.value = text; if (header.name) draft.headerPatch[header.name] = text; mark(draft); }, 'password');
+      value.placeholder = header.existing ? '已有值已隐藏' : '';
+      row.append(button('删除', `remove-header-${index}`, () => {
+        if (header.existing) draft.headerPatch[header.name] = ''; else delete draft.headerPatch[header.name];
+        draft.headers.splice(index, 1); mark(draft); render();
+      })); details.append(row);
+    });
+    details.append(button('添加私密请求头', 'add-header', () => { draft.headers.push({ name: '', value: '', existing: false }); mark(draft); render(); }));
+    parent.append(details);
+  }
+  function discovery(parent: HTMLElement, draft: Draft): void {
+    const section = element('details'); section.dataset.section = `${draft.provider.recordId}-discovery`;
+    section.append(element('summary', '从 API 获取模型目录'));
+    section.append(button('获取目录', 'discover-models', async () => {
+      try {
+        busy = true; error = '';
+        const result = await call('discover', { ...(draft.base ? { providerRecordId: draft.provider.recordId } : {}),
+          api: draft.provider.api, baseURL: draft.provider.baseURL,
+          ...(draft.apiKey ? { apiKey: draft.apiKey } : {}), ...(draft.provider.apiKeyEnv ? { apiKeyEnv: draft.provider.apiKeyEnv } : {}) });
+        if (disposed) return;
+        discovered = Array.isArray(result?.models) ? result.models.filter((item: any) => item && typeof item.id === 'string') : [];
+        discovered = [...new Map(discovered.map((item) => [item.id, { id: item.id, ...(item.name ? { name: item.name } : {}) }])).values()];
+        discoveryOwner = draft.provider.recordId; discoverySearch = '';
+        discoverySelected = new Set(draft.provider.models.map((model) => model.id));
+      } catch (failure) { error = cleanMessage(failure); }
+      finally { busy = false; if (!disposed) render(); }
+    }));
+    if (discoveryOwner === draft.provider.recordId) {
+      section.open = true;
+      section.append(element('p', '已配置模型默认勾选；目录未返回的手工模型会保留。应用到草稿后仍需保存此卡片。', 'pm-muted'));
+      const list = element('div');
+      function results(): void {
+        list.replaceChildren();
+        for (const model of discovered.filter((item) => `${item.id} ${item.name || ''}`.toLowerCase().includes(discoverySearch.toLowerCase())))
+          check(list, `${model.name || model.id} · ${model.id}`, `discover-${model.id}`, discoverySelected.has(model.id),
+            (value) => { if (value) discoverySelected.add(model.id); else discoverySelected.delete(model.id); });
+        if (!list.childElementCount) list.append(element('p', '没有匹配的模型。', 'pm-muted'));
+      }
+      input(section, '搜索目录', 'discover-search', discoverySearch, (value) => { discoverySearch = value; results(); }); results(); section.append(list);
+      section.append(button('应用勾选到卡片草稿', 'apply-discovery', () => {
+        try {
+          const returned = new Set(discovered.map((model) => model.id));
+          draft.provider.models = draft.provider.models.filter((model) => !returned.has(model.id) || discoverySelected.has(model.id));
+          for (const model of discovered) if (discoverySelected.has(model.id) && !draft.provider.models.some((item) => item.id === model.id))
+            draft.provider.models.push(newModel(model.id, model.name));
+          mark(draft); discoveryOwner = ''; render();
+        } catch (failure) { error = cleanMessage(failure); render(); }
+      }));
+    }
+    parent.append(section);
+  }
+  async function resolveRebase(draft: Draft): Promise<void> {
+    const rebase = draft.rebase; if (!rebase || busy) return;
+    const result = rebaseProviderEdit(rebase.base, rebase.latest, rebase.incoming, rebase.choices);
+    rebase.fields = result.fields;
+    if (result.fields.some((field) => !rebase.choices[field.id])) {
+      error = '请为每个冲突字段明确选择本地或服务器版本。'; render(); return;
+    }
+    if (!result.value) {
+      // Adopting a server deletion needs no write; deleting an edited live record still uses CAS.
+      if (rebase.latest && !await mutate('delete', { base: copy(rebase.latest) }, draft)) return;
+      drafts.delete(draft.provider.recordId); active = null; pending = undefined;
+      error = ''; info = '已采用删除'; render(); return;
+    }
+    draft.base = copy(rebase.latest); draft.providerId = result.value.providerId; draft.provider = result.value.provider;
+    draft.jsonDrafts = {}; draft.jsonErrors = {}; delete draft.rebase;
+    // Keep the original credential CAS revision and every secret draft until a successful save.
+    await save(draft);
+  }
+  function conflictForm(parent: HTMLElement, draft: Draft): void {
+    const rebase = draft.rebase; if (!rebase) return;
+    const prompt = notice(parent, rebase.deferred ? '冲突尚未处理；卡片和秘密草稿已保留。' :
+      '已读取最新卡片并按 UUID 合并无冲突字段。请逐项决定冲突字段；选择完成前不会写入。', true);
+    prompt.dataset.conflictPrompt = '';
+    if (rebase.deferred) {
+      prompt.append(button('继续处理冲突', 'resume-conflicts', () => { rebase.deferred = false; render(); })); return;
+    }
+    if (!rebase.fields.length) prompt.append(element('p', '最新版本已无冲突，可按最新 base 重试保存。'));
+    rebase.fields.forEach((field, index) => {
+      const row = element('section', undefined, 'pm-preview'); row.dataset.conflictPath = field.path;
+      row.append(element('h4', field.path), element('p', field.kind === 'delete/edit' ?
+        '删除与编辑冲突：必须明确决定保留（恢复）记录或采用删除。' : '只选择此冲突字段；服务器的其他修改会保留。', 'pm-muted'));
+      const values = element('details'); values.append(element('summary', '比较此字段'));
+      values.append(element('pre', `本地：${field.localDeleted ? '（已删除）' : cleanMessage(JSON.stringify(field.local, null, 2))}\n服务器：${field.serverDeleted ? '（已删除）' : cleanMessage(JSON.stringify(field.server, null, 2))}`)); row.append(values);
+      const local = button(field.localDeleted ? '采用本地删除' : field.serverDeleted ? '恢复本地记录' : '保留本地', `conflict-local-${index}`, () => {
+        rebase.choices[field.id] = 'local'; rebase.fields = rebaseProviderEdit(rebase.base, rebase.latest, rebase.incoming, rebase.choices).fields; render();
+      });
+      const server = button(field.serverDeleted ? '采用服务器删除' : field.localDeleted ? '保留服务器记录' : '采用服务器', `conflict-server-${index}`, () => {
+        rebase.choices[field.id] = 'server'; rebase.fields = rebaseProviderEdit(rebase.base, rebase.latest, rebase.incoming, rebase.choices).fields; render();
+      });
+      local.setAttribute('aria-pressed', String(rebase.choices[field.id] === 'local'));
+      server.setAttribute('aria-pressed', String(rebase.choices[field.id] === 'server'));
+      row.append(local, server); prompt.append(row);
+    });
+    const retry = button('按选择重试保存', 'retry-conflicts', () => resolveRebase(draft), true);
+    retry.disabled = busy || rebase.fields.some((field) => !rebase.choices[field.id]);
+    prompt.append(retry, button('暂不处理', 'defer-conflicts', () => { rebase.deferred = true; error = ''; info = '草稿已保留'; render(); }));
+  }
+  function providerForm(parent: HTMLElement, draft: Draft): void {
+    const card = element('section', undefined, 'pm-card'); card.dataset.providerRecordId = draft.provider.recordId;
+    card.append(element('h3', draft.provider.displayName || draft.providerId));
+    const badge = element('p', draft.dirty ? '有未保存修改' : '已保存', 'pm-muted'); badge.dataset.draftStatus = ''; card.append(badge);
+    conflictForm(card, draft);
+    if (pending !== undefined) {
+      const prompt = notice(card, '当前卡片有未保存修改。请选择保存、放弃，或留在此卡片。', true); prompt.dataset.dirtyPrompt = '';
+      const next = pending;
+      prompt.append(button('保存并切换', 'dirty-save', async () => { if (await save(draft)) finishSwitch(next); }),
+        button('放弃并切换', 'dirty-discard', () => { drafts.delete(draft.provider.recordId); finishSwitch(next); }),
+        button('留在此卡片', 'dirty-stay', () => { pending = undefined; render(); }));
+    }
+    const form = element('form'); form.noValidate = true; form.addEventListener('submit', (event) => { event.preventDefault(); if (!busy) void save(draft); });
+    const grid = element('div', undefined, 'pm-grid'); form.append(grid);
+    input(grid, 'Provider ID', 'provider-id', draft.providerId, (value) => { draft.providerId = value; mark(draft); });
+    input(grid, '显示名称', 'provider-display-name', draft.provider.displayName, (value) => optionalText(draft, draft.provider, 'displayName', value));
+    input(grid, 'Base URL', 'provider-base-url', draft.provider.baseURL, (value) => { draft.provider.baseURL = value; mark(draft); }, 'url');
+    select(grid, 'API 协议', 'provider-api', draft.provider.api, APIS.map((api) => ({ value: api, label: api })),
+      (value) => { draft.provider.api = value as ProviderApi; mark(draft); });
+    input(grid, 'API Key 环境变量名称', 'provider-api-key-env', draft.provider.apiKeyEnv,
+      (value) => optionalText(draft, draft.provider, 'apiKeyEnv', value));
+    check(form, '启用 Provider', 'provider-enabled', draft.provider.enabled !== false, (value) => { draft.provider.enabled = value; mark(draft); });
+    credentialForm(form, draft); advanced(form, draft, draft.provider, 'provider'); discovery(form, draft);
+    form.append(element('h3', '模型记录'));
+    if (!draft.provider.models.length) form.append(element('p', '尚无模型。请手工添加或从目录勾选；新模型不会自动取得角色资格。', 'pm-muted'));
+    draft.provider.models.forEach((model, index) => modelForm(form, draft, model, index));
+    form.append(button('添加模型', 'add-model', () => {
+      try { draft.provider.models.push(newModel()); mark(draft); render(); } catch (failure) { error = cleanMessage(failure); render(); }
+    }));
+    const actions = element('div', undefined, 'pm-actions'); actions.append(
+      button('保存此 Provider', 'save-provider', () => save(draft), true),
+      button('取消此卡片修改', 'cancel-provider', () => { drafts.delete(draft.provider.recordId); pending = undefined;
+        if (!draft.base) active = null; render(); }),
+      button('导出此 Provider', 'export-provider', () => exportConfig(draft.provider.recordId)));
+    if (draft.base) actions.append(button('删除此 Provider', 'delete-provider', () => { deletePending = true; render(); }));
+    form.append(actions);
+    if (draft.rebase) form.querySelectorAll<HTMLInputElement | HTMLButtonElement | HTMLSelectElement | HTMLTextAreaElement>('input,button,select,textarea')
+      .forEach((control) => { if (control.dataset.action !== 'cancel-provider') control.disabled = true; });
+    card.append(form);
+    if (deletePending) {
+      const confirmation = notice(card, '删除此 Provider 将同时删除模型和已保存凭据。旧会话的后续调用需要重新选择；此卡片未保存的草稿也会放弃。', true);
+      confirmation.append(button('确认删除 Provider', 'confirm-delete-provider', async () => {
+        if (await mutate('delete', { base: copy(draft.base) }, draft)) { drafts.delete(draft.provider.recordId); active = null; deletePending = false; render(); }
+      }), button('保留 Provider', 'cancel-delete-provider', () => { deletePending = false; render(); }));
+    }
+    parent.append(card);
+  }
+  function targetValue(target: RoutingTarget): string {
+    return JSON.stringify(typeof target === 'string' ? target : {
+      kind: 'model', providerRecordId: target.providerRecordId.toLowerCase(), modelRecordId: target.modelRecordId.toLowerCase(),
+      ...(target.effort === undefined ? {} : { effort: target.effort }),
+    });
+  }
+  function targetOptions(allowDefault: boolean, current: RoutingTarget): { value: string; label: string; disabled?: boolean }[] {
+    const entries = [...(allowDefault ? [{ value: JSON.stringify('default'), label: 'default · 跟随全局默认' }] : []),
+      { value: JSON.stringify('origin'), label: 'origin · 保留原生调用' }];
+    for (const [providerId, provider] of Object.entries(state?.config?.providers || {})) for (const model of provider.models) {
+      const efforts = model.reasoningEfforts ? Object.keys(model.reasoningEfforts) : [];
+      for (const effort of efforts.length ? efforts : [undefined]) {
+        const target = { kind: 'model', providerRecordId: provider.recordId, modelRecordId: model.recordId,
+          ...(effort === undefined ? {} : { effort }) };
+        entries.push({ value: targetValue(target as RoutingTarget), label: `${provider.displayName || providerId} / ${model.name || model.id} · ${model.id} #${model.recordId.slice(0, 8)}${effort ? ` / ${effort}` : ''}`,
+          disabled: provider.enabled === false || model.enabled === false } as any);
+      }
+    }
+    const selected = targetValue(current);
+    if (!entries.some((entry) => entry.value === selected)) entries.push({ value: selected, label: '失效目标（保留原引用；请选择替代目标）' });
+    return entries;
+  }
+  function routing(parent: HTMLElement): void {
+    const config = state?.config; if (!config) return;
+    const section = element('section', undefined, 'pm-card'); section.append(element('h3', '内部辅助生成映射'),
+      element('p', '选择后立即保存。default 动态跟随全局目标；映射不固定到会话镜像中。', 'pm-muted'));
+    select(section, '全局默认目标', 'default-target', targetValue(config.routing.defaultTarget),
+      targetOptions(false, config.routing.defaultTarget), (value) => { void mutate('set-default', { target: JSON.parse(value), revision: state!.revision }); });
+    for (const rule of config.routing.rules) {
+      const row = element('div', undefined, 'pm-rule'); row.append(element('span', rule.sourceModel));
+      select(row, '此行目标', `rule-${rule.sourceModel}`, targetValue(rule.target), targetOptions(true, rule.target),
+        (value) => { void mutate('set-rule', { sourceModel: rule.sourceModel, target: JSON.parse(value), revision: state!.revision }); });
+      row.append(button('删除映射', `delete-rule-${rule.sourceModel}`, () => mutate('delete-rule', { sourceModel: rule.sourceModel, revision: state!.revision }))); section.append(row);
+    }
+    parent.append(section);
+  }
+  function safeSummary(value: unknown, depth = 0): string {
+    if (depth > 7) return '…';
+    if (Array.isArray(value)) return value.map((item) => safeSummary(item, depth + 1)).join('\n');
+    if (value && typeof value === 'object') return Object.entries(value).filter(([key]) => !secretField.test(key))
+      .map(([key, item]) => `${key}: ${safeSummary(item, depth + 1)}`).join('\n');
+    return String(value ?? '');
+  }
+  async function makePreview(kind: 'migration' | 'import'): Promise<void> {
+    if (busy) return; busy = true; error = '';
+    try {
+      const result = await call(kind === 'migration' ? 'preview-migration' : 'preview-import', kind === 'migration' ? {} : {
+        yaml: importYaml, mode: importMode, ...(importScope ? { providerRecordId: importScope } : {}),
+      });
+      if (disposed) return;
+      if (typeof result?.token !== 'string' || !result.preview) throw new Error('主机未返回有效预览；尚未执行任何导入或迁移。');
+      const value = copy(result.preview), config: ProviderConfig | undefined = value.config ? copy(value.config) : undefined;
+      preview = { kind, token: result.token, value, config,
+        ids: Object.fromEntries(Object.entries(config?.providers || {}).map(([id, provider]) => [provider.recordId, id])) };
+    } catch (failure) { error = cleanMessage(failure); }
+    finally { busy = false; if (!disposed) render(); }
+  }
+  async function exportConfig(providerRecordId?: string): Promise<void> {
+    try { const result = await call('export', providerRecordId ? { providerRecordId } : {});
+      if (typeof result?.yaml !== 'string') throw new Error('主机未返回 YAML 导出。');
+      exportYaml = result.yaml; error = '';
+    } catch (failure) { error = cleanMessage(failure); } if (!disposed) render();
+  }
+  function previewPanel(parent: HTMLElement): void {
+    if (!preview) return;
+    const current = preview, section = element('section', undefined, 'pm-preview'); section.dataset.preview = current.kind;
+    section.append(element('h3', current.kind === 'migration' ? '旧配置迁移预览' : '配置导入预览'));
+    notice(section, '此预览尚未应用。请检查分组、模型和警告；只有点击下方确认按钮后才写入。', true);
+    if (Array.isArray(current.value.warnings) && current.value.warnings.length) {
+      const warnings = element('ul'); current.value.warnings.forEach((warning: any) => warnings.append(element('li',
+        typeof warning === 'string' ? warning : warning.message || safeSummary(warning)))); section.append(warnings);
+    }
+    const extra = Object.fromEntries(Object.entries(current.value).filter(([key]) => !['config', 'warnings', 'secrets'].includes(key)));
+    if (Object.keys(extra).length) section.append(element('pre', safeSummary(extra)));
+    if (current.config) for (const [id, provider] of Object.entries(current.config.providers)) {
+      const group = element('section', undefined, 'pm-model'); group.append(element('h4', `${provider.displayName || id} · ${provider.models.length} 个模型`));
+      const idInput = input(group, 'Provider ID', `preview-provider-${provider.recordId}-id`, current.ids[provider.recordId], (value) => { current.ids[provider.recordId] = value; });
+      idInput.readOnly = current.kind === 'import';
+      if (current.kind === 'migration') input(group, 'Provider 显示名称', `preview-provider-${provider.recordId}-name`, provider.displayName,
+        (value) => { if (value) provider.displayName = value; else delete provider.displayName; });
+      else group.append(element('p', '导入预览由主机 token 固定；调整后请重新生成预览。', 'pm-muted'));
+      for (const model of provider.models) {
+        group.append(element('p', `${model.name || model.id} · ${model.id} · ${model.recordId}`));
+        if (current.kind === 'migration') select(group, '模型所属 Provider', `preview-model-${model.recordId}-provider`, provider.recordId,
+          Object.entries(current.config.providers).map(([providerId, item]) => ({ value: item.recordId, label: item.displayName || providerId })), (value) => {
+            const destination = Object.values(current.config!.providers).find((item) => item.recordId === value);
+            if (destination && destination !== provider) { provider.models = provider.models.filter((item) => item.recordId !== model.recordId); destination.models.push(model); render(); }
+          });
+      }
+      section.append(group);
+    }
+    section.append(button(current.kind === 'migration' ? '确认迁移并保存' : '确认导入并保存', 'confirm-preview', async () => {
+      let config: ProviderConfig | undefined;
+      if (current.kind === 'migration' && current.config) {
+        config = copy(current.config); const providers: ProviderConfig['providers'] = {};
+        for (const provider of Object.values(config.providers)) {
+          const id = current.ids[provider.recordId];
+          if (!/^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(id) || ['__proto__', 'constructor', 'prototype'].includes(id) || own(providers, id)) {
+            error = '迁移预览中的 Provider ID 无效或重复。'; render(); return;
+          }
+          providers[id] = provider;
+        }
+        config.providers = providers;
+      }
+      if (await mutate(current.kind === 'migration' ? 'confirm-migration' : 'confirm-import', {
+        token: current.token, ...(config ? { config } : {}),
+      })) { preview = undefined; importYaml = ''; render(); }
+    }, true), button('取消此预览', 'cancel-preview', () => { preview = undefined; render(); })); parent.append(section);
+  }
+  function transfer(parent: HTMLElement): void {
+    const section = element('details'); section.dataset.section = 'transfer';
+    section.append(element('summary', '导入与导出 YAML（不包含已保存密钥）'));
+    section.append(button('导出全部配置', 'export-all', () => exportConfig()));
+    const label = element('label', undefined, 'pm-field'); label.append(element('span', '待导入 YAML'));
+    const area = element('textarea'); area.name = 'import-yaml'; area.dataset.field = 'import-yaml'; area.value = importYaml;
+    area.addEventListener('input', () => { importYaml = area.value; }); label.append(area); section.append(label);
+    select(section, '导入模式', 'import-mode', importMode, [{ value: 'merge', label: '合并（按记录 UUID）' },
+      { value: 'replace', label: '替换（先在预览中检查删除项）' }], (value) => { importMode = value as 'merge' | 'replace'; });
+    select(section, '导入范围', 'import-scope', importScope, [{ value: '', label: '完整配置' },
+      ...Object.entries(state?.config?.providers || {}).map(([id, provider]) => ({ value: provider.recordId, label: provider.displayName || id }))],
+      (value) => { importScope = value; });
+    section.append(button('生成导入预览', 'preview-import', () => makePreview('import')));
+    if (exportYaml !== undefined) {
+      const outputLabel = element('label', undefined, 'pm-field'); outputLabel.append(element('span', '导出 YAML（可复制）'));
+      const output = element('textarea'); output.readOnly = true; output.value = exportYaml; output.dataset.field = 'export-yaml';
+      outputLabel.append(output); section.append(outputLabel);
+    }
+    parent.append(section);
+  }
+  function render(): void {
+    if (disposed) return;
+    container.querySelectorAll<HTMLDetailsElement>('details[data-section]').forEach((details) => {
+      if (details.open) openDetails.add(details.dataset.section!); else openDetails.delete(details.dataset.section!);
+    });
+    container.replaceChildren(); const style = element('style'); style.textContent = STYLE; container.append(style);
+    container.append(element('h2', 'Provider 与模型管理'));
+    const toolbar = element('div', undefined, 'pm-toolbar'); toolbar.append(
+      button('重新载入', 'reload', () => reload()),
+      button('刷新原生模型目录', 'refresh', async () => { if (await mutate('refresh', {})) info = '已请求刷新目录'; })); container.append(toolbar);
+    const feedback = element('div'); feedback.setAttribute('aria-live', 'polite');
+    if (error) { const box = notice(feedback, error); box.classList.add('pm-error'); box.setAttribute('role', 'alert'); }
+    if (info) feedback.append(element('p', info, 'pm-muted')); container.append(feedback);
+    if (!state) { container.append(element('p', error ? '配置尚未载入。' : '正在载入配置…')); return; }
+    if (state.error) notice(container, state.error, true);
+    if (state.status === 'stale') notice(container, '当前显示上一版有效配置；请先修复主机报告的配置错误。', true);
+    if (state.refresh) { const details = element('details'); details.append(element('summary', '目录刷新状态'), element('pre', safeSummary(state.refresh))); container.append(details); }
+    if (state.diagnostics?.length) {
+      const details = element('details'); details.append(element('summary', `配置诊断（${state.diagnostics.length}）`));
+      state.diagnostics.forEach((item) => details.append(element('p', `${item.path ? `${item.path}: ` : ''}${item.message || item.code || '目标不可用'}`))); container.append(details);
+    }
+    if (state.mode === 'legacy') {
+      notice(container, '当前仍使用旧配置。先生成迁移预览并检查警告；确认前不会自动迁移。', true);
+      container.append(button('生成旧配置迁移预览', 'preview-migration', () => makePreview('migration')));
+      previewPanel(container); return;
+    }
+    if (state.canInitialize && state.status === 'missing') {
+      notice(container, '尚未创建 provider 配置文件。初始化会创建一份空配置；不会导入旧配置。');
+      container.append(button('初始化 Provider 配置', 'initialize', () => mutate('initialize', {}), true)); return;
+    }
+    const layout = element('div', undefined, 'pm-layout'), navigation = element('nav'); navigation.setAttribute('aria-label', 'Providers');
+    const records = new Map(Object.entries(state.config?.providers || {}).map(([id, provider]) => [provider.recordId, { providerId: id, provider }]));
+    for (const [id, draft] of drafts) if (!records.has(id)) records.set(id, draft);
+    for (const [id, entry] of records) {
+      const draft = drafts.get(id), label = `${entry.provider.displayName || entry.providerId}${draft?.dirty ? ' · 未保存' : ''}`;
+      const control = button(label, `switch-provider-${id}`, () => switchTo(id)); control.setAttribute('aria-current', String(active === id)); navigation.append(control);
+    }
+    navigation.append(button('添加 Provider', 'add-provider', addProvider));
+    const content = element('div'); if (active) { const draft = draftFor(active); if (draft) providerForm(content, draft); }
+    else content.append(element('p', '选择一个 Provider 或添加新的 Provider。', 'pm-muted'));
+    layout.append(navigation, content); container.append(layout); routing(container); transfer(container); previewPanel(container);
+    container.querySelectorAll<HTMLDetailsElement>('details[data-section]').forEach((details) => {
+      if (openDetails.has(details.dataset.section!)) details.open = true;
+    });
+  }
+
+  render(); void reload();
+  return { reload, destroy() { disposed = true; ++request; drafts.clear(); preview = undefined; importYaml = ''; exportYaml = undefined; container.remove(); } };
+}
+
+if (typeof window !== 'undefined') {
+  (globalThis as typeof globalThis & { __agyProviderManagerMount?: typeof mountProviderManager }).__agyProviderManagerMount = mountProviderManager;
+}

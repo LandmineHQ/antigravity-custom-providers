@@ -1,3 +1,4 @@
+import * as nativeModelRedirects from '../nativeModelRedirects';
 import * as googlePoolFailover from '../proxy/googlePoolFailover';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import * as fs from 'node:fs';
@@ -117,6 +118,7 @@ async function fixture(options: ProxyStartOptions = {}, overrides: Record<string
     './proxy/modelCatalog': modelCatalog,
     './modelIdentity': modelIdentity,
     './proxy/customRequest': customRequest,
+    './nativeModelRedirects': nativeModelRedirects,
     './modelStore': modelStore,
     './schemaValidator': schemaValidator,
     './cryptoStore': { decryptModels: (models: unknown) => models, removePlaintextBackup: () => false },

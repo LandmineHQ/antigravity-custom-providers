@@ -5,11 +5,14 @@ import * as path from 'node:path';
 import { allocateModelIdentities } from './modelIdentity';
 import { nativeCatalogCapabilities, nativeModelExperiments, type CustomModelConfig } from './proxy/modelUtils';
 import { getContextInformation } from './chatContext';
+import { readNativeModelRedirects, saveNativeModelRedirects } from './nativeModelRedirects';
 
 export function createModelActions(
   manager: ReturnType<typeof createModelManager>,
+  providerActions: Record<string, (...args: unknown[]) => unknown> = {},
 ): Record<string, (...args: unknown[]) => unknown> {
   return {
+    ...providerActions,
     'storage:get-custom-models': () => {
       const models = manager.store.list();
       const uniqueModels: typeof models = [];
@@ -65,6 +68,11 @@ export function createModelActions(
         })
         .sort((a, b) => rank(a.name) - rank(b.name));
     },
+    'storage:get-native-redirects': () => readNativeModelRedirects(path.dirname(manager.store.filename)),
+    'storage:save-native-redirects': (payload) => {
+      saveNativeModelRedirects(path.dirname(manager.store.filename), payload, manager.store.read());
+      return { success: true };
+    },
     'storage:save-custom-model': manager.saveModel,
     'storage:delete-custom-model': (name: string) => {
       manager.store.delete(name);
@@ -78,11 +86,6 @@ export function createModelActions(
     'storage:discover-local': manager.discoverLocal,
     'storage:export-custom-models': () => manager.store.export(),
     'storage:import-custom-models': (payload) => ({ success: true, count: manager.store.import(payload) }),
-    'storage:get-gateway': manager.getGateway,
-    'storage:save-gateway': manager.saveGateway,
-    'storage:test-gateway': manager.testGateway,
-    'storage:import-gateway-models': manager.importGatewayModels,
-    'storage:open-gateway-dashboard': manager.openDashboard,
     'storage:google-login': manager.googleLogin,
     'storage:google-login-cancel': manager.googleLoginCancel,
     'storage:google-test-account': manager.googleTestAccount,

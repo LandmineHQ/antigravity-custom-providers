@@ -20,7 +20,11 @@ export interface CustomModel {
     enabled?: boolean;
     nativeRoles?: import('./proxy/modelCatalog').NativeModelRole[];
     apiFormat?: import('./providers').ApiFormat;
-    fallbackModels?: string[];
+    /** Explicit protocol wire value from a YAML reasoningEfforts mapping; null omits the parameter. */
+    reasoningEffortWire?: string | null;
+    /** Stable YAML record references, never display names or upstream IDs. */
+    providerRecordId?: string;
+    modelRecordId?: string;
     reasoningEffort?: 'none' | 'minimal' | 'low' | 'medium' | 'high' | 'xhigh' | 'max';
     compactionReasoningEffort?: 'none' | 'minimal' | 'low' | 'medium' | 'high' | 'xhigh';
     compactionThresholdPercent?: number;
@@ -59,6 +63,8 @@ export interface ProxyStartOptions {
 }
 /** Registered by the desktop with its own live language-server port getter. */
 export declare function setLanguageServerPortResolver(resolve: () => number | undefined): void;
+/** YAML catalogs are injected before LS conversion, so its authenticated native RPC remains untouched. */
+export declare function isProviderConfigurationActive(): boolean;
 export declare function loadCustomModels(): CustomModel[];
 export declare function startProxy(options?: ProxyStartOptions): Promise<number>;
 export declare function stopProxy(): Promise<void>;

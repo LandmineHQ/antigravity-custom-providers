@@ -21,7 +21,6 @@ function boundedWorkerModel(selected) {
         : Math.min(value, maxOutputTokens);
     const model = {
         ...selected,
-        fallbackModels: [],
         maxRetries: 0,
         timeout: Math.min(selected.timeout ?? 120000, 120000),
         retryBudgetMs: Math.min(selected.retryBudgetMs ?? 120000, 120000),

@@ -7,18 +7,13 @@ export interface ProbeParams {
     provider: string;
     apiUrl: string;
     apiKey?: string;
-    apiFormat?: 'openai' | 'anthropic' | 'google';
+    apiFormat?: 'openai' | 'openai-responses' | 'anthropic' | 'google';
     externalModelName?: string;
     allowUnauthorized?: boolean;
     customHeaders?: Record<string, string>;
     googleAccounts?: GoogleAccount[];
     googleProject?: string;
     googlePool?: GooglePoolOptions;
-}
-export interface GatewayConnection {
-    url: string;
-    token?: string;
-    dashboardUrl?: string;
 }
 export interface DiscoveredModel {
     id: string;
@@ -163,26 +158,6 @@ export declare function createModelManager(directory: string, codec: SecretCodec
             apiUrl: string;
             models: DiscoveredModel[];
         }[];
-    }>;
-    getGateway(): {
-        token: string;
-        url: string;
-        dashboardUrl?: string;
-    };
-    saveGateway(input: GatewayConnection): {
-        success: boolean;
-    };
-    testGateway(input?: GatewayConnection): Promise<{
-        success: boolean;
-        message: string;
-        models: DiscoveredModel[];
-    }>;
-    importGatewayModels(input?: GatewayConnection): Promise<{
-        success: boolean;
-        count: number;
-    }>;
-    openDashboard(): Promise<{
-        success: boolean;
     }>;
 };
 //# sourceMappingURL=modelManagement.d.ts.map

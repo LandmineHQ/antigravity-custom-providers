@@ -1,15 +1,15 @@
 /** Custom-model integration installed alongside the current vendor desktop runtime. */
 import { app, dialog, session } from 'electron';
-import { registerCustomModelHandlers } from './customIpc';
-import { getProxyPort, setLanguageServerPortResolver, stopProxy } from './proxy';
+import { registerCustomModelHandlers, type NativeFrontendWindows } from './customIpc';
+import { getProxyPort, isProviderConfigurationActive, setLanguageServerPortResolver, stopProxy } from './proxy';
 
 let installed = false;
 
-export function install(getLanguageServerPort: () => number): void {
+export function install(getLanguageServerPort: () => number, getNativeWindows?: NativeFrontendWindows): void {
   if (installed) return;
   installed = true;
   setLanguageServerPortResolver(getLanguageServerPort);
-  registerCustomModelHandlers();
+  registerCustomModelHandlers(getNativeWindows);
 
   // Registered before the vendor's ready callback, without replacing its startup,
   // updater, WSL integration, certificate policy, or window configuration.
@@ -29,6 +29,8 @@ export function install(getLanguageServerPort: () => number): void {
       if (/(?:\/|\.)LanguageServerService\/SetCloudCodeURL$/.test(url.pathname)) {
         callback({ cancel: true });
       } else if (/(?:\/|\.)LanguageServerService\/GetAvailableModels$/.test(url.pathname)) {
+        // Preserve native CSRF/authentication, framing and groupedModels in YAML mode.
+        if (isProviderConfigurationActive()) return callback({});
         (callback as (value: { redirectURL: string }) => void)({
           redirectURL: `http://127.0.0.1:${proxyPort}/GetAvailableModels?ls=${encodeURIComponent(details.url)}`,
         });

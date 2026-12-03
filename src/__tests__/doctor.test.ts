@@ -36,7 +36,7 @@ async function fixture(contents?: string) {
   servers.push(server);
   await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
   const url = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
-  return { directory, models, proxyUrl: url, gatewayUrl: url };
+  return { directory, models, proxyUrl: url };
 }
 describe('native model picker endpoint diagnostics', () => {
   it('warns when a recognized language server still targets the remote catalogue', () => {
@@ -65,7 +65,7 @@ describe('read-only diagnostics', () => {
     expect(report.checks.find((check) => check.name === 'build').status).toBe('error');
     expect(fs.readFileSync(f.models, 'utf8')).toBe(before);
   });
-  it('validates configuration and warns about missing fallbacks without exposing credentials', async () => {
+  it('validates configuration and warns about legacy fallbacks without exposing credentials', async () => {
     const f = await fixture(
       JSON.stringify({
         models: [
@@ -84,7 +84,7 @@ describe('read-only diagnostics', () => {
     const report = await diagnose(f);
     expect(report.healthy).toBe(true);
     expect(report.checks).toContainEqual(expect.objectContaining({ name: 'model 1 fallback', status: 'warning' }));
-    expect(report.checks).toContainEqual(expect.objectContaining({ name: 'gateway', status: 'ok' }));
+    expect(report.checks.some((check) => check.name === 'gateway')).toBe(false);
     expect(JSON.stringify(report)).not.toContain('private-test-key');
     expect(fs.readFileSync(f.models, 'utf8')).toBe(before);
   });

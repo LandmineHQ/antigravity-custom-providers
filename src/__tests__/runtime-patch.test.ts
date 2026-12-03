@@ -1,6 +1,8 @@
 import { describe, expect, it, vi } from 'vitest';
 import { runInNewContext } from 'node:vm';
-import { planRuntimePatch } from '../../scripts/runtime-patch.mjs';
+import os from 'node:os';
+import path from 'node:path';
+import { NATIVE_WEB_BUNDLE_FILE, planRuntimePatch } from '../../scripts/runtime-patch.mjs';
 import {
   legacySharedLsDefaults,
   legacySharedLsServer,
@@ -53,6 +55,7 @@ function fixture(
   overrides: Record<string, string> = {},
   build = customPreload,
   contextBuild = '// context preload fixture',
+  managerBuild = '// provider manager preload fixture',
 ) {
   const files: Record<string, string> = {
     'dist/main.js': vendorMain,
@@ -62,19 +65,22 @@ function fixture(
   };
   const readVendor = vi.fn((name: string) => Buffer.from(files[name]));
   const readBuild = vi.fn((name: string) => {
-    expect(['customPreload.js', 'contextUsagePreload.js']).toContain(name);
-    return Buffer.from(name === 'customPreload.js' ? build : contextBuild);
+    expect(['providerManagerUi.js', 'customPreload.js', 'contextUsagePreload.js']).toContain(name);
+    return Buffer.from(
+      name === 'customPreload.js' ? build : name === 'providerManagerUi.js' ? managerBuild : contextBuild,
+    );
   });
-  const plan = () => planRuntimePatch(readVendor, readBuild) as Map<string, Buffer>;
+  const plan = (webBundlePath?: string) =>
+    planRuntimePatch(readVendor, readBuild, undefined, webBundlePath) as Map<string, Buffer>;
   return { files, readVendor, readBuild, plan };
 }
 
-function serverFixture(source = vendorServer, defaults?: string) {
+function serverFixture(source = vendorServer, defaults?: string, webBundlePath?: string, runtimeDirectory?: string) {
   const patched = fixture({
     'dist/languageServer.js': source,
     ...(defaults === undefined ? {} : { 'dist/lsDefaults.js': defaults }),
   })
-    .plan()
+    .plan(webBundlePath)
     .get('dist/languageServer.js')!
     .toString();
   const exports: Record<
@@ -93,7 +99,10 @@ function serverFixture(source = vendorServer, defaults?: string) {
   runInNewContext(patched, {
     exports,
     record,
+    __dirname:
+      runtimeDirectory || (webBundlePath && path.join(path.resolve(webBundlePath, '../../../..'), 'app.asar', 'dist')),
     require: (name: string) => {
+      if (name === 'node:path') return path;
       if (name === './lsDefaults') return sharedExports;
       expect(name).toBe('./modelPatch/proxy');
       return { startProxy };
@@ -103,6 +112,93 @@ function serverFixture(source = vendorServer, defaults?: string) {
 }
 
 describe('vendor runtime adapter', () => {
+  it.each([
+    ['literal args', vendorServer, undefined],
+    ['shared defaults', sharedLsServer, sharedLsDefaults],
+    ['legacy shared defaults', legacySharedLsServer, legacySharedLsDefaults],
+  ])('uses the controlled ZIP only for local startup with %s', async (_label, source, defaults) => {
+    const bundle = path.join(os.tmpdir(), 'App With Spaces', 'app.asar.unpacked', NATIVE_WEB_BUNDLE_FILE);
+    const f = serverFixture(source, defaults, bundle);
+    const local = await f.exports.startLanguageServer(60123, 'fixture-csrf', {
+      hostBridgeUrl: 'http://localhost:62000',
+      hostBridgeToken: 'fixture-token',
+    });
+    expect(local.args.filter((arg) => arg === '--web_bundle_path')).toHaveLength(1);
+    expect(local.args[local.args.indexOf('--web_bundle_path') + 1]).toBe(bundle);
+    expect(local.args).toContain('--enable_sidecars');
+    expect(local.args).toContain('--host_bridge_url=http://localhost:62000');
+    if (source === sharedLsServer) {
+      expect(local.env).toEqual({ VENDOR_ENV: 'preserved', ANTIGRAVITY_SERVER_CSRF_TOKEN: 'fixture-csrf' });
+      expect(local.stdin).toBe('fixture-token');
+    } else expect(local.args[local.args.indexOf('--csrf_token') + 1]).toBe('fixture-csrf');
+    f.startProxy.mockClear();
+    const wsl = await f.exports.startLanguageServer(60123, 'fixture-csrf', { wsl: { distro: 'Ubuntu' } });
+    expect(f.startProxy).not.toHaveBeenCalled();
+    expect(wsl.args).not.toContain('--web_bundle_path');
+    expect(wsl.args).not.toContain(bundle);
+    expect(wsl.args[wsl.args.indexOf('--cloud_code_endpoint') + 1]).toBe('https://daily-cloudcode-pa.googleapis.com');
+  });
+
+  it.each(['app.asar', 'app.asar.unpacked'])(
+    'resolves the ZIP after moving a runtime loaded from %s',
+    async (archive) => {
+      const prepared = path.join(os.tmpdir(), 'temporary-staging', 'app.asar.unpacked', NATIVE_WEB_BUNDLE_FILE);
+      const movedResources = path.join(os.tmpdir(), 'Final App With Spaces', 'resources');
+      const f = serverFixture(vendorServer, undefined, prepared, path.join(movedResources, archive, 'dist'));
+      const result = await f.exports.startLanguageServer(60123, 'fixture-csrf');
+      expect(result.args[result.args.indexOf('--web_bundle_path') + 1]).toBe(
+        path.join(movedResources, 'app.asar.unpacked', NATIVE_WEB_BUNDLE_FILE),
+      );
+      expect(result.args.join(' ')).not.toContain('temporary-staging');
+    },
+  );
+
+  it.each(['relative.zip', '/not-a-zip', '', 'bad\0.zip'])('rejects an invalid controlled ZIP path: %s', (bundle) => {
+    expect(() => fixture().plan(bundle)).toThrow('UNSUPPORTED_RUNTIME');
+  });
+
+  it.each([
+    vendorServer.replace("'--standalone'", "'--web_bundle_path', '/vendor.zip'"),
+    vendorServer.replace("'--standalone'", "'--web_bundle_path=/vendor.zip'"),
+    vendorServer.replace(
+      "record('vendor-start');",
+      "record('vendor-start'); args.push('--web_bundle_path', '/later.zip');",
+    ),
+  ])('refuses a vendor bundle override without composing paths', (server) => {
+    const bundle = path.join(os.tmpdir(), 'app.asar.unpacked', NATIVE_WEB_BUNDLE_FILE);
+    expect(() => fixture({ 'dist/languageServer.js': server }).plan(bundle)).toThrow('UNSUPPORTED_RUNTIME');
+  });
+
+  it('rejects an unrecognized shared bundle override', () => {
+    const defaults = sharedLsDefaults.replace("'--standalone'", "'--web_bundle_path', '/vendor.zip'");
+    expect(() =>
+      fixture({ 'dist/languageServer.js': sharedLsServer, 'dist/lsDefaults.js': defaults }).plan(
+        path.join(os.tmpdir(), 'app.asar.unpacked', NATIVE_WEB_BUNDLE_FILE),
+      ),
+    ).toThrow('UNSUPPORTED_RUNTIME');
+  });
+
+  it('retains provider manager, custom and context preload ordering in isolated scopes', () => {
+    const f = fixture(
+      {},
+      'const binding = 1; record("custom");',
+      'const binding = 2; record("context");',
+      'const binding = 3; record("provider");',
+    );
+    const source = f.plan().get('dist/preload.js')!.toString();
+    const calls: string[] = [];
+    runInNewContext(source, {
+      record: (value: string) => calls.push(value),
+      require: () => ({ contextBridge: { exposeInMainWorld: () => {} } }),
+    });
+    expect(calls).toEqual(['provider', 'custom', 'context']);
+    expect(f.readBuild.mock.calls.map(([name]) => name)).toEqual([
+      'providerManagerUi.js',
+      'customPreload.js',
+      'contextUsagePreload.js',
+    ]);
+  });
+
   it('inspects shared defaults without evaluating vendor code or editing the shared module', () => {
     const defaults = `throw new Error('must not execute');\n${sharedLsDefaults}`;
     const f = fixture({ 'dist/languageServer.js': sharedLsServer, 'dist/lsDefaults.js': defaults });
@@ -283,6 +379,29 @@ describe('vendor runtime adapter', () => {
     expect(getPort!()).toBe(60111);
     port = 60222;
     expect(getPort!()).toBe(60222);
+  });
+
+  it.each([true, false])('resolves the vendor local Hub content dynamically (view layout: %s)', (viewLayout) => {
+    let resolveWindows!: () => Array<{ isDestroyed: () => boolean; webContents: object }>;
+    const contents = { nativeView: true };
+    const auxiliary = { auxiliary: true };
+    const hub = { isDestroyed: () => false, webContents: auxiliary };
+    let localWindows = [hub];
+    const host = viewLayout ? { getLocalHubWindows: () => localWindows, getHubWebContents: () => contents } : {};
+    const dependencies = {
+      electron: { app: { whenReady: () => ({ then: () => {} }) }, BrowserWindow: { getAllWindows: () => localWindows } },
+      './hostBridgeServer': {},
+      './utils': host,
+      './modelPatch/desktop': { install: (_getPort: () => number, getWindows: typeof resolveWindows) => { resolveWindows = getWindows; } },
+      './languageServer': { getLsPort: () => 60111 },
+    };
+    runInNewContext(fixture().plan().get('dist/main.js')!.toString(), { require: (name: keyof typeof dependencies) => dependencies[name] });
+    const resolved = resolveWindows();
+    expect(resolved).toHaveLength(1);
+    expect(resolved[0].webContents).toBe(viewLayout ? contents : auxiliary);
+    expect(resolved[0].isDestroyed()).toBe(false);
+    localWindows = [];
+    expect(resolveWindows()).toHaveLength(0);
   });
 
   it('awaits the local proxy before startup and retains host-bridge arguments', async () => {

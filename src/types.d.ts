@@ -236,6 +236,7 @@ declare module 'electron' {
   }
 
   export interface WebContentsType {
+    executeJavaScript<T = unknown>(code: string, userGesture?: boolean): Promise<T>;
     send(channel: string, ...args: unknown[]): void;
     openDevTools(options?: Record<string, unknown>): void;
     closeDevTools(): void;

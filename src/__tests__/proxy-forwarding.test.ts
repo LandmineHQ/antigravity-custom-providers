@@ -1,3 +1,4 @@
+import * as nativeModelRedirects from '../nativeModelRedirects';
 import * as googlePoolFailover from '../proxy/googlePoolFailover';
 import * as loopbackSecurity from '../proxy/loopbackSecurity';
 import * as subagentRoutingModule from '../proxy/subagentRouting';
@@ -57,6 +58,11 @@ async function fixture(
   const directory = fs.mkdtempSync(path.join(tmpdir(), 'agy-forwarding-'));
   directories.push(directory);
   fs.writeFileSync(path.join(directory, 'custom_models.json'), '{"models":[]}');
+  fs.writeFileSync(path.join(directory, 'native_model_redirects.json'), JSON.stringify({ version: 1, redirects:
+    ['gemini-4-hydrogen-high', 'gemini-3.5-flash-lite'].map((sourceModel) => ({
+      sourceModel, targetModel: 'models/openai/DeepSeek-V4.1-Flash', enabled: true,
+    })),
+  }));
   // Only the transport destination changes: both sides use real HTTP parsers and sockets.
   const forwarded: { target: string; headers: http.OutgoingHttpHeaders }[] = [];
   const log = { info: vi.fn(), error: vi.fn(), warn: vi.fn() };
@@ -96,6 +102,7 @@ async function fixture(
       },
     },
     './proxy/customRequest': customRequest,
+    './nativeModelRedirects': nativeModelRedirects,
     './modelStore': { readModelConfig: () => models },
     './schemaValidator': { validateCustomModel: () => ({ valid: true }) },
     './cryptoStore': {
@@ -132,6 +139,7 @@ async function fixture(
     forwarded,
     log,
     stop: module.exports.stopProxy,
+    directory,
   };
 }
 
@@ -167,6 +175,184 @@ function post(url: string, body: string, chunked: boolean) {
     } else request.end(body);
   });
 }
+
+describe('local native generation redirects to the saved DS Flash model', () => {
+  const nativeIds = ['gemini-4-hydrogen-high', 'gemini-3.5-flash-lite'];
+  const targetName = 'models/openai/DeepSeek-V4.1-Flash';
+  const contents = [{ role: 'user', parts: [{ text: 'Local redirect fixture' }] }];
+  const savedModel = (apiUrl: string) => ({
+    name: targetName, displayName: 'DS Flash', description: '', provider: 'openai', apiFormat: 'openai',
+    apiUrl, apiKey: 'redirect-fixture-key', encrypted: true, externalModelName: 'DeepSeek-V4.1-Flash',
+    reasoningEffort: 'max', maxRetries: 0,
+  });
+  const endpoint = (url: string, id: string, cloud: boolean, stream = false) =>
+    `${url}/${cloud ? 'v1internal:' : 'v1beta/models/' + id + ':'}${stream ? 'streamGenerateContent?alt=sse' : 'generateContent'}`;
+  const body = (id: string, cloud: boolean) => JSON.stringify(cloud ? { model: id, request: { contents } } : { contents });
+
+  it.each(nativeIds.flatMap((id) => [false, true].flatMap((cloud) =>
+    [false, true].map((stream) => ({ id, cloud, stream })),
+  )))('redirects $id (Cloud Code=$cloud, stream=$stream) through the real translator', async ({ id, cloud, stream }) => {
+    const received: { model: string; reasoning_effort: string; stream: boolean; messages: { content: string }[] }[] = [];
+    const upstream = await serve(async (req, res) => {
+      const chunks: Buffer[] = [];
+      for await (const chunk of req) chunks.push(Buffer.from(chunk));
+      const request = JSON.parse(Buffer.concat(chunks).toString('utf8'));
+      received.push(request);
+      expect(req.url).toBe('/v1/chat/completions');
+      expect(req.headers.authorization).toBe('Bearer redirect-fixture-key');
+      if (request.stream) {
+        res.setHeader('Content-Type', 'text/event-stream');
+        res.end('data: {"choices":[{"delta":{"content":"Redirected locally"},"finish_reason":"stop"}]}\n\ndata: [DONE]\n\n');
+      } else {
+        res.setHeader('Content-Type', 'application/json');
+        res.end(JSON.stringify({ choices: [{ message: { role: 'assistant', content: 'Redirected locally' }, finish_reason: 'stop' }] }));
+      }
+    });
+    const proxy = await fixture(upstream, false, undefined, undefined, [savedModel(upstream)]);
+    const response = await post(endpoint(proxy.url, id, cloud, stream), body(id, cloud), false);
+    expect(response.status).toBe(200);
+    expect(response.body.toString()).toContain('Redirected locally');
+    expect(response.headers['content-type']).toContain(stream ? 'text/event-stream' : 'application/json');
+    expect(received).toHaveLength(1);
+    expect(received[0]).toMatchObject({ model: 'DeepSeek-V4.1-Flash', reasoning_effort: 'max', stream });
+    expect(JSON.stringify(received[0].messages)).toContain('Local redirect fixture');
+    expect(proxy.forwarded).toEqual([]);
+    expect(proxy.log.info).toHaveBeenCalledWith(expect.stringContaining(`Redirecting native generation: ${cloud ? id : 'models/' + id} => ${targetName}`));
+  });
+
+  it.each(['model', 'modelId', 'model_id'])('supports prefixed Cloud Code %s selectors', async (selector) => {
+    const requests: string[] = [];
+    const upstream = await serve(async (req, res) => {
+      const chunks: Buffer[] = [];
+      for await (const chunk of req) chunks.push(Buffer.from(chunk));
+      requests.push(JSON.parse(Buffer.concat(chunks).toString()).model);
+      res.setHeader('Content-Type', 'application/json');
+      res.end('{"choices":[{"message":{"content":"OK"},"finish_reason":"stop"}]}');
+    });
+    const proxy = await fixture(upstream, false, undefined, undefined, [savedModel(upstream)]);
+    for (const id of nativeIds) {
+      const response = await post(`${proxy.url}/v1internal:generateContent`, JSON.stringify({
+        [selector]: `models/${id}`, request: { contents },
+      }), false);
+      expect(response.status).toBe(200);
+    }
+    expect(requests).toEqual(['DeepSeek-V4.1-Flash', 'DeepSeek-V4.1-Flash']);
+    expect(proxy.forwarded).toEqual([]);
+  });
+
+  it.each(nativeIds.flatMap((id) => [false, true].flatMap((cloud) =>
+    [false, true].map((disabled) => ({ id, cloud, disabled })),
+  )))('refuses Google forwarding when the redirect target is unavailable ($id, Cloud Code=$cloud, disabled=$disabled)', async ({ id, cloud, disabled }) => {
+    let upstreamCalls = 0;
+    const upstream = await serve((_req, res) => { upstreamCalls++; res.end('{}'); });
+    const models = disabled ? [{ ...savedModel(upstream), enabled: false }] : [];
+    const proxy = await fixture(upstream, false, undefined, undefined, models);
+    const response = await post(endpoint(proxy.url, id, cloud), body(id, cloud), false);
+    expect(response.status).toBe(503);
+    expect(JSON.parse(response.body.toString()).error.message).toContain('Google forwarding is disabled');
+    expect(proxy.forwarded).toEqual([]);
+    expect(upstreamCalls).toBe(0);
+  });
+
+
+  it.each([false, true])('hot reloads stored targets, added sources, disabled rules and malformed files (Cloud Code=%s)', async (cloud) => {
+    const received: string[] = [];
+    const upstream = await serve(async (req, res) => {
+      const chunks: Buffer[] = [];
+      for await (const chunk of req) chunks.push(Buffer.from(chunk));
+      res.setHeader('Content-Type', 'application/json');
+      if (req.url === '/v1/chat/completions') {
+        received.push(JSON.parse(Buffer.concat(chunks).toString()).model);
+        res.end('{"choices":[{"message":{"content":"Stored route"},"finish_reason":"stop"}]}');
+      } else res.end('{"native":true}');
+    });
+    const ds = savedModel(upstream);
+    const summary = { ...ds, name: 'models/openai/summary', externalModelName: 'summary' };
+    const proxy = await fixture(upstream, false, undefined, undefined, [ds, summary]);
+    const generate = (id: string) => post(endpoint(proxy.url, id, cloud), body(id, cloud), false);
+    expect((await generate(nativeIds[1])).status).toBe(200);
+    const config = { version: 1, redirects: [
+      { sourceModel: nativeIds[1], targetModel: summary.name, enabled: true },
+      { sourceModel: 'another-native-model', targetModel: ds.name, enabled: true },
+    ] };
+    nativeModelRedirects.saveNativeModelRedirects(proxy.directory, config, [ds, summary]);
+    expect((await generate(nativeIds[1])).status).toBe(200);
+    expect((await generate('another-native-model')).status).toBe(200);
+    expect(received).toEqual(['DeepSeek-V4.1-Flash', 'summary', 'DeepSeek-V4.1-Flash']);
+    expect(proxy.forwarded).toEqual([]);
+    config.redirects[0].enabled = false;
+    nativeModelRedirects.saveNativeModelRedirects(proxy.directory, config, [ds, summary]);
+    expect(JSON.parse((await generate(nativeIds[1])).body.toString())).toEqual({ native: true });
+    nativeModelRedirects.saveNativeModelRedirects(proxy.directory, { version: 1, redirects: [] }, []);
+    expect(JSON.parse((await generate('another-native-model')).body.toString())).toEqual({ native: true });
+    fs.writeFileSync(path.join(proxy.directory, nativeModelRedirects.NATIVE_MODEL_REDIRECTS_FILE), '{bad-json');
+    const before = proxy.forwarded.length;
+    const blocked = await generate(nativeIds[1]);
+    expect(blocked.status).toBe(503);
+    expect(blocked.body.toString()).toContain('configuration cannot be read');
+    expect(proxy.forwarded).toHaveLength(before);
+    // A damaged redirect file must not stop an explicitly selected saved model.
+    expect((await post(endpoint(proxy.url, summary.name.replace(/^models\//, ''), cloud), body(summary.name, cloud), false)).status).toBe(200);
+  });
+
+  it.each([false, true])('returns provider failures without falling back to Google (Cloud Code=%s)', async (cloud) => {
+    let upstreamCalls = 0;
+    const upstream = await serve((_req, res) => { upstreamCalls++; res.writeHead(400); res.end('{"error":{"message":"Fixture failure"}}'); });
+    const proxy = await fixture(upstream, false, undefined, undefined, [savedModel(upstream)]);
+    const response = await post(endpoint(proxy.url, nativeIds[0], cloud), body(nativeIds[0], cloud), false);
+    expect(response.status).toBe(400);
+    expect(upstreamCalls).toBe(1);
+    expect(proxy.forwarded).toEqual([]);
+  });
+
+  it('keeps unrelated native models and quota requests on their existing routes', async () => {
+    const upstream = await serve((_req, res) => { res.setHeader('Content-Type', 'application/json'); res.end('{"unchanged":true}'); });
+    const proxy = await fixture(upstream);
+    for (const cloud of [false, true]) {
+      for (const id of ['gemini-4-neon-high', 'gemini-4-hydrogen-low', 'gemini-3.5-flash-lite-extra']) {
+        const response = await post(endpoint(proxy.url, id, cloud), body(id, cloud), false);
+        expect(response.status).toBe(200);
+        expect(JSON.parse(response.body.toString())).toEqual({ unchanged: true });
+      }
+    }
+    const quota = await post(`${proxy.url}/v1internal:retrieveUserQuotaSummary`, '{}', false);
+    expect(quota.status).toBe(200);
+    expect(proxy.forwarded).toHaveLength(7);
+    expect(proxy.log.info).not.toHaveBeenCalledWith(expect.stringContaining('Redirecting native generation'));
+  });
+
+  it.each([false, true])('preserves selected Kimi and explicit custom subagent routing (Cloud Code=%s)', async (cloud) => {
+    const received: string[] = [];
+    const upstream = await serve(async (req, res) => {
+      const chunks: Buffer[] = [];
+      for await (const chunk of req) chunks.push(Buffer.from(chunk));
+      const request = JSON.parse(Buffer.concat(chunks).toString());
+      received.push(request.model);
+      expect(JSON.stringify(request)).not.toContain('antigravity-subagent-route:');
+      res.setHeader('Content-Type', 'application/json');
+      res.end('{"choices":[{"message":{"content":"Kimi fixture"},"finish_reason":"stop"}]}');
+    });
+    const kimi = { ...savedModel(upstream), name: 'models/openai/kimi-k3.1-pro', externalModelName: 'kimi-k3.1-pro' };
+    // No DS target: an explicit custom selection still wins over the native redirect.
+    const proxy = await fixture(upstream, false, undefined, undefined, [kimi]);
+    const direct = await post(endpoint(proxy.url, kimi.name.replace(/^models\//, ''), cloud),
+      body(kimi.name, cloud), false);
+    expect(direct.status).toBe(200);
+    const resolve = (name: string) => name === kimi.name ? name : undefined;
+    const bridge = subagentRoutingModule.subagentRouting;
+    const parentContext = bridge.prepareRequest({ conversationId: 'redirect-parent', contents }, resolve).context;
+    const candidate = bridge.rewriteCandidate({ content: { role: 'model', parts: [{ functionCall: {
+      name: 'invoke_subagent', args: { Subagents: [{ Model: kimi.name, Prompt: 'Explicit Kimi child' }] },
+    } }] } }, parentContext, resolve);
+    const prompt = candidate.content.parts[0].functionCall.args.Subagents[0].Prompt;
+    const child = { conversationId: 'redirect-child', contents: [{ role: 'user', parts: [{ text: prompt }] }] };
+    const response = await post(endpoint(proxy.url, nativeIds[0], cloud),
+      JSON.stringify(cloud ? { model: nativeIds[0], request: child } : child), false);
+    expect(response.status).toBe(200);
+    expect(received).toEqual(['kimi-k3.1-pro', 'kimi-k3.1-pro']);
+    expect(proxy.forwarded).toEqual([]);
+  });
+});
 
 describe('OpenAI tool reasoning through the desktop HTTP proxy', () => {
   it.each([

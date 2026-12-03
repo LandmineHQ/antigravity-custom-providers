@@ -7,7 +7,7 @@ const compiled = ts.transpileModule(readFileSync('src/desktop.ts', 'utf8'), {
   compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2020 },
 }).outputText;
 
-async function fixture(proxyPort = 50999, lsPort = 54321) {
+async function fixture(proxyPort = 50999, lsPort = 54321, providersActive = false) {
   const events = new Map<string, (...args: unknown[]) => void>();
   let intercept: (details: { url: string }, callback: ReturnType<typeof vi.fn>) => void;
   const register = vi.fn();
@@ -22,7 +22,8 @@ async function fixture(proxyPort = 50999, lsPort = 54321) {
       dialog: { showErrorBox },
     },
     './customIpc': { registerCustomModelHandlers: register },
-    './proxy': { getProxyPort: () => proxyPort, stopProxy: stop, setLanguageServerPortResolver },
+    './proxy': { getProxyPort: () => proxyPort, isProviderConfigurationActive: () => providersActive,
+      stopProxy: stop, setLanguageServerPortResolver },
   };
   runInNewContext(compiled, { exports: exported, require: (name) => dependencies[name], URL, console });
   exported.install!(() => lsPort);
@@ -57,6 +58,12 @@ describe('additive desktop integration', () => {
     });
     expect(f.request(`https://127.0.0.1:54321${route}SetCloudCodeURL`)).toEqual({ cancel: true });
     expect(f.request(`https://127.0.0.1:54321${route}GenerateContent`)).toEqual({});
+  });
+
+  it('preserves authenticated native model-list RPCs in provider YAML mode', async () => {
+    const f = await fixture(50999, 54321, true);
+    expect(f.request(`https://127.0.0.1:54321${route}GetAvailableModels`)).toEqual({});
+    expect(f.request(`https://127.0.0.1:54321${route}SetCloudCodeURL`)).toEqual({ cancel: true });
   });
 
   it.each([

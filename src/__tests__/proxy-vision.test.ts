@@ -1,3 +1,4 @@
+import * as nativeModelRedirects from '../nativeModelRedirects';
 import * as googlePoolFailover from '../proxy/googlePoolFailover';
 import * as loopbackSecurity from '../proxy/loopbackSecurity';
 import * as subagentRoutingModule from '../proxy/subagentRouting';
@@ -83,6 +84,7 @@ async function fixture(models: CustomModel[]) {
     './proxy/cloudCodeRouting': {},
     './modelIdentity': modelIdentity,
     './proxy/customRequest': customRequest,
+    './nativeModelRedirects': nativeModelRedirects,
     './modelStore': modelStore,
     './schemaValidator': schemaValidator,
     './cryptoStore': { decryptModels: (value: unknown) => value, removePlaintextBackup: () => false },
@@ -236,9 +238,9 @@ describe('images through the desktop HTTP proxy', () => {
         attempts++;
         res.end('{}');
       });
-      const fallback = { ...model(upstream, format), name: 'models/fallback' };
-      const selected = { ...model(upstream, format), maxRetries: 3, fallbackModels: [fallback.name] };
-      const app = await fixture([selected, fallback]);
+      const otherModel = { ...model(upstream, format), name: 'models/other-model' };
+      const selected = { ...model(upstream, format), maxRetries: 3 };
+      const app = await fixture([selected, otherModel]);
       const before = customRequest.getProxyMetrics();
       const response = await fetch(`${app.url}/v1beta/${selected.name}:generateContent`, {
         method: 'POST',

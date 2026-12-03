@@ -344,14 +344,16 @@ describe('compaction across real proxy transports', () => {
     expect(config.reasoningEffort).toBe('xhigh');
   });
 
-  it('keeps the primary override when falling back to an Anthropic provider', async () => {
+  it('does not switch to an Anthropic model after a compaction request fails', async () => {
     const captured: Record<string, unknown>[] = [];
+    let fallbackCalls = 0;
     const primaryUrl = await serve(async (req, res) => {
       captured.push(await readBody(req));
       res.writeHead(503);
       res.end();
     });
     const fallbackUrl = await serve(async (req, res) => {
+      fallbackCalls++;
       captured.push(await readBody(req));
       res.setHeader('Content-Type', 'application/json');
       res.end(
@@ -376,10 +378,11 @@ describe('compaction across real proxy transports', () => {
       void runCustomModelRequest(res, primary, body(), false, [primary, fallback], false);
     });
     const response = await fetch(proxy);
-    expect(response.status).toBe(200);
-    expect(await response.text()).toContain('Summary.');
+    expect(response.status).toBe(503);
+    expect(await response.text()).toContain('Upstream returned HTTP 503');
+    expect(captured).toHaveLength(1);
     expect(captured[0].reasoning_effort).toBe('low');
-    expect(captured[1].thinking).toEqual({ type: 'enabled', budget_tokens: 1024 });
+    expect(fallbackCalls).toBe(0);
     expect(fallback.compactionReasoningEffort).toBe('high');
     expect(fallback.thinkingBudget).toBe(16000);
   });

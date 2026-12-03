@@ -1,3 +1,4 @@
+import * as nativeModelRedirects from '../nativeModelRedirects';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
@@ -108,6 +109,7 @@ async function proxyFixture(
       },
     },
     './proxy/customRequest': customRequest,
+    './nativeModelRedirects': nativeModelRedirects,
     './modelStore': { readModelConfig: () => models, writeJsonAtomic },
     './schemaValidator': { validateCustomModel },
     './cryptoStore': {

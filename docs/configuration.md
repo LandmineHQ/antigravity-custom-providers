@@ -1,12 +1,12 @@
-# Model configuration
+# Model configuration (legacy JSON mode)
 
-Use **Settings → Models & Usage → Custom Models** in the standalone desktop app.
-Older versions call this page **Models**. The editor and Import action validate
-configuration and encrypt credentials before saving.
+> This reference describes the legacy JSON configuration format, including its account-pool behavior and migration details. The current YAML/provider-card workflow is documented in the [first-model guide](../README_zh.md#添加你的第一个模型). Use these JSON examples when working with an existing legacy configuration.
+
+Use **Settings → Models & Usage → Custom Models** in the standalone desktop app's legacy JSON mode. Older versions call this page **Models**. The editor and Import action validate configuration and encrypt credentials before saving.
 
 ## Model files and import
 
-Desktop models live at `~/.gemini/antigravity/custom_models.json`. Import accepts
+Legacy JSON models live at `~/.gemini/antigravity/custom_models.json`. Import accepts
 a `models` object, a model array, or provider groups with inherited defaults, as
 JSON or base64-encoded JSON. Existing internal names are updated; new names are
 added. Provider-group defaults become independent model entries after import.
@@ -111,13 +111,13 @@ are supported in configuration but do not have a separate editor control.
 
 | Field | Meaning |
 | --- | --- |
-| `name` | Unique saved identifier, normally `models/<name>`; used by fallback references. |
+| `name` | Legacy unique saved identifier, normally `models/<name>`; preserved as a migration alias. |
 | `displayName`, `description` | Display label and optional description. |
 | `provider` | Preset ID from [providers.ts](../src/providers.ts), including `custom` and `google-cloudcode`. |
 | `apiFormat` | `openai`, `anthropic`, or `google`; determines wire format independently of the preset name. Cloud Code requires `google`. |
 | `apiUrl`, `externalModelName` | HTTP(S) endpoint and exact upstream model ID. Do not embed credentials in URLs. |
 | `apiKey` | Provider key; empty for a local endpoint without authentication. Saved values are masked. |
-| `enabled` | Defaults to enabled; disabled models stay saved but leave the custom picker and fallback chain. |
+| `enabled` | Defaults to enabled; disabled models stay saved but leave the custom picker and block new requests. |
 | `nativeRoles` | Optional array of `orchestrator` and/or `executor` (off by default). Opts an enabled model into the native Orchestrator and/or Executor dropdowns on CCPA-routed accounts. See [Orchestrator and Executor dropdowns](#orchestrator-and-executor-dropdowns). |
 | `reasoningEffort` | Optional `none`, `minimal`, `low`, `medium`, `high`, or `xhigh`; sent for the OpenAI format when configured. Model support varies. |
 | `compactionReasoningEffort` | Optional `none`, `minimal`, `low`, `medium`, `high`, or `xhigh` for recognized IDE continuation summaries only. Omit to keep normal model settings. See [compaction effort](#compaction-effort). |
@@ -125,30 +125,69 @@ are supported in configuration but do not have a separate editor control.
 | `thinkingBudget` | Nonnegative token budget for supported Google/Anthropic requests. For Anthropic, `0` disables thinking; otherwise use at least `1024` and less than the output limit. |
 | `maxOutputTokens`, `contextWindow` | Positive token limits. If both exist, output must be smaller than context. Limits cannot enlarge the upstream model's capacity. |
 | `timeout` | Per-attempt timeout in milliseconds; default `120000`. |
-| `idleTimeout`, `retryBudgetMs` | JSON/import: idle timeout (default `30000`) and overall retry/fallback time budget. Without an override, the latter is at least `120000` or the configured timeout, whichever is larger. |
+| `idleTimeout`, `retryBudgetMs` | JSON/import: idle timeout (default `30000`) and overall retry time budget. Without an override, the latter is at least `120000` or the configured timeout, whichever is larger. |
 | `maxRetries` | Integer `0`–`5`, default `3`. Time budgets can stop attempts earlier. |
-| `fallbackModels` | Ordered array of up to 20 saved internal names. The editor accepts a comma-separated list. |
 | `circuitBreaker` | `enabled`, `failureThreshold`, `cooldownMs`; default threshold `3`, cooldown `30000` ms. |
 | `customHeaders` | Object of string header values. Reserved transport headers and line breaks are rejected. |
 | `extraBody` | Additional JSON request fields; cannot replace model/messages/contents/system/tools/stream routing fields. Ordinary exported configuration, not secret storage. |
-| `systemPrompt` | Text of up to 20000 characters added after Antigravity's own system instruction for this model, for example `Always answer in Turkish.` Antigravity's instruction is never replaced, because it carries the agent and tool rules. Each fallback model uses its own prompt. Counts toward the context window. |
+| `systemPrompt` | Text of up to 20000 characters added after Antigravity's own system instruction for this model, for example `Always answer in Turkish.` Antigravity's instruction is never replaced, because it carries the agent and tool rules. Each model has its own prompt. Counts toward the context window. |
 | `rawUrl` | Use the exact request URL instead of protocol path normalization. |
 | `supportsVision`, `supportsThinking` | Advertised capability overrides. Thinking capability is JSON/import; these flags do not add upstream capabilities. |
 | `allowUnauthorized` | Disable certificate verification for this model only; leave false for normal endpoints. |
-| `gateway` | JSON/import: marks an imported gateway route and forwards conversation identity for gateway sessions. Set automatically by **Import model aliases**. |
 | `googleAccounts`, `googleProject`, `googlePool` | Cloud Code accounts, optional default project, and account-selection settings; see below. |
 
 Timeout/budget fields accept `1`–`3600000` milliseconds. Context limiting uses a
 rough token estimate and removes whole oldest turns while preserving
 supported tool exchanges. The proxy refuses a latest turn that still cannot fit.
-Retries and fallback stop after output starts; they do not duplicate an already
-streamed answer. Renaming/deleting a model updates its saved fallback references.
-For parallel workloads, see [fallback chains for rate-limited providers](providers.md#fallback-chains-for-rate-limited-providers)
-for worked examples, retry timing and the separate MCP delegation behavior.
+Same-model retries stop after output starts and do not duplicate an already
+streamed answer. Legacy `fallbackModels`/`fallbackModel` fields are retained only
+for migration review and backups; normal saves and imports reject them.
+MCP delegation remains an explicitly selected, independent task mechanism.
 
 Old DeepSeek, Kimi, Fireworks, LM Studio, and llama.cpp entries without
 `apiFormat` retain their historical Anthropic format. Select the intended format
 explicitly when migrating a configuration.
+
+## Native model redirects
+
+In **Custom Models → Native model redirects**, map an exact incoming native model
+ID to an existing saved model. Add a row, enter the source ID, choose the target
+from the saved-model dropdown, and select **Save redirects**. For example,
+`gemini-3.5-flash-lite` can use your saved summary model while
+`gemini-4-hydrogen-high` uses a saved DeepSeek model. Rules can be edited,
+disabled, removed, or added without rebuilding or restarting the proxy.
+
+Rules are stored separately from credentials in
+`~/.gemini/antigravity/native_model_redirects.json`:
+
+```json
+{
+  "version": 1,
+  "redirects": [
+    {
+      "sourceModel": "gemini-3.5-flash-lite",
+      "targetModel": "models/openai/summary",
+      "enabled": true
+    }
+  ]
+}
+```
+
+The target is its exact saved `name`, not its display label or provider model ID.
+Its endpoint, credentials, effort, and request limits come from the saved model.
+The source matches exactly after stripping one optional `models/` prefix;
+wildcards and prefix matching are not supported. Explicit custom-model and
+custom subagent selections take precedence. Cloud Code and standard Gemini
+streaming/nonstreaming generation use these rules; authentication, model-list,
+experiment, and quota requests keep their existing behavior.
+
+An enabled rule whose target is missing, disabled, or invalid returns HTTP 503
+rather than silently forwarding to Google. A malformed redirect configuration
+also blocks unmatched generation with HTTP 503. Disabling or deleting a rule
+restores its original route, which may consume Google quota. An absent file means
+no redirects. Saved changes apply to subsequent requests, not requests already
+in progress. The UI preserves missing target references for repair; after a
+saved target is renamed, choose its new name before using that redirect again.
 
 ## Orchestrator and Executor dropdowns
 
@@ -216,8 +255,7 @@ For an advanced comparison, **80%** with the same 85,000 context and 8,192 outpu
 limit targets 68,000 new tokens while retaining the 75,784 input cap. With a
 16,384 output limit, both values are capped at 67,592. Use higher percentages
 only after checking the remaining room for system instructions, tools and the
-next response. This setting does not promise an exact provider counter value,
-increase a model's capacity, or change the gateway's separate compaction settings.
+next response. This setting does not promise an exact provider counter value or increase a model's capacity.
 
 Set **Compaction reasoning effort** separately if you also want the custom model
 to create native summaries. A threshold alone keeps the IDE's existing summary
@@ -259,7 +297,7 @@ verified Antigravity IDE **2.5.5** language server, including the session-summar
 template captured during a live automatic checkpoint, in the final user turn. Earlier
 history, tool results, quoted examples and ordinary requests to summarize a
 document keep their normal settings. Other IDE versions or summary templates
-may not match. The override is request-local and follows retries/fallbacks;
+may not match. The override is request-local and follows same-model retries;
 it does not rewrite the saved chat settings or enable compaction itself.
 For IDE 2.5.5, explicitly choosing a compaction effort also advertises a
 per-model native checkpoint setting so summaries use that custom model.
@@ -268,10 +306,6 @@ Built-in model entries and other custom models are unchanged. Restart the IDE
 after changing this setting and allow its model catalog to refresh; the native
 experiment cache updates asynchronously, so the very first turn can still use
 the previous checkpoint setting.
-Imported gateway routes carry this explicit choice to the gateway, which applies
-it after resolving the provider and avoids starting a second summary of that
-summary request. Update both components when using this route.
-
 OpenAI-compatible requests use `reasoning_effort`; OpenRouter uses its unified
 `reasoning` object. Anthropic uses a thinking budget (1024 tokens for low/minimal)
 or `thinking: {"type": "disabled"}` for none. Enabled Anthropic thinking needs
@@ -282,15 +316,10 @@ Supported levels vary by model; an unsupported upstream option may still be
 rejected. See the [Google thinking reference](https://ai.google.dev/gemini-api/docs/generate-content/thinking)
 and [Anthropic thinking reference](https://platform.claude.com/docs/en/build-with-claude/thinking).
 
-The optional gateway has its own **Auto Context Compaction → Compaction Reasoning
-Effort** setting for the extra summary requests it creates. Configure that
-separately in the [gateway dashboard](../gateway/README.md#compaction-reasoning-effort).
-
 Live Windows IDE 2.5.5 validation on **2026-10-14** confirmed automatic
 checkpoint generation with a local OpenAI-compatible provider: ordinary requests
 used `xhigh`, the native session summary used `low`, and the next ordinary
-request returned to `xhigh`. The IDE stored the summary without fallback and
-displayed a verification marker that existed only in that summary. The final
+request returned to `xhigh`. The IDE stored the summary successfully and displayed a verification marker that existed only in that summary. The final
 acceptance conversation was created and continued through the IDE UI, without
 injecting a summary prompt or overriding its session configuration through RPC.
 This verifies native routing and request settings; the local provider does not
@@ -349,19 +378,6 @@ custom model and returns its answer to the parent. This worker has no IDE tools,
 filesystem access or inherited conversation; it does not open a native child
 window. Native `invoke_subagent` routing remains available in clients that
 actually expose that tool.
-
-## Gateway routes
-
-Configure **Remote gateway** with the gateway URL, token, and dashboard URL.
-**Test gateway** checks authenticated model listing; **Import model aliases**
-adds routes using `provider: "google"`, `apiFormat: "google"`, and `gateway: true`.
-Imported routes retain advertised context/output limits and image/thinking
-capabilities. The default imported context window is `128000`; unspecified
-image/thinking capabilities default to false. Re-import to refresh alias metadata.
-
-The saved connection is `~/.gemini/antigravity/gateway_connection.json`. Changing
-the gateway origin requires entering its token again. See the [gateway guide](../gateway/README.md)
-for setup, network listeners, tunnels, and the gateway's separate configuration.
 
 ## Google Cloud Code account pools
 
@@ -551,13 +567,12 @@ Open **Diagnostics** in the desktop addon or IDE browser manager to inspect up
 to 200 recent requests, status, elapsed time and provider-reported input/output/
 cached tokens. Missing usage is shown as unknown. Totals cover this bounded
 in-memory window, not billing history; restarting or clearing diagnostics removes
-it. Usage belongs to the final attempted model; earlier failed retry/fallback
-attempts are excluded from token totals. Elapsed time covers the whole request.
+it. Usage belongs to the final attempted model; earlier failed attempts are
+excluded from token totals. Elapsed time covers the whole request.
 Prompt text, response text, request URLs and credentials are not retained.
 
 **Test generation (uses quota)** in the model editor sends the fixed prompt
-`Reply with OK.` with a 1024-token output budget, a 30-second limit, no tools,
-retries or fallback models. It exercises the same request translation as normal
+`Reply with OK.` with a 1024-token output budget, a 30-second limit, and no tools or retries. It exercises the same request translation as normal
 chat and reports whether generated text was received. The budget leaves room for
 reasoning models that think before answering; other models stop after replying.
 A reply that contains only reasoning and no answer text still counts as a failure.
@@ -566,7 +581,7 @@ requesting generation.
 
 ## Credentials and data
 
-Desktop API keys, custom-header values, saved gateway tokens, and Google
+Desktop API keys, custom-header values, and Google
 access/refresh tokens and client secrets are encrypted before persistence.
 Electron `safeStorage` is preferred; otherwise AES-256-GCM uses a generated local
 key at `~/.gemini/antigravity/.model-credentials-key`. Keep the key with private
@@ -579,9 +594,3 @@ credentials. **Export** removes API keys, all custom headers, and Google
 access/refresh tokens and client secrets. It retains ordinary settings, account
 labels/IDs, client IDs, and project names. Do not put secrets in `extraBody`, URLs,
 descriptions, or other ordinary fields, and review exported metadata before sharing.
-
-The optional gateway has a separate profile at `~/.gemini/antigravity/gateway`.
-Its credential configuration does not use Electron `safeStorage`; its SQLite
-history stores prompts, responses, tools, and replay snapshots. Consult
-[gateway data handling](../gateway/README.md#lifecycle-and-data) before sharing
-that profile. Desktop model Export does not export the gateway's database.

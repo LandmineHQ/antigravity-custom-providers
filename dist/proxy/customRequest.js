@@ -35,7 +35,6 @@ var __importStar = (this && this.__importStar) || (function () {
 Object.defineProperty(exports, "__esModule", { value: true });
 exports.getProxyMetrics = getProxyMetrics;
 exports.stopCustomRequests = stopCustomRequests;
-exports.buildFallbackChain = buildFallbackChain;
 exports.runCustomModelRequest = runCustomModelRequest;
 const http = __importStar(require("http"));
 const https = __importStar(require("https"));
@@ -58,6 +57,7 @@ const subagentRouting_1 = require("./subagentRouting");
 const subagentModels_1 = require("./subagentModels");
 const googlePoolFailover_1 = require("./googlePoolFailover");
 const reasoningReplay_1 = require("./reasoningReplay");
+const responses_1 = require("./translators/responses");
 const circuits = new circuitBreaker_1.CircuitBreaker();
 const controllers = new Set();
 const counts = {
@@ -81,18 +81,17 @@ function stopCustomRequests() {
     reasoningReplay_1.reasoningReplayCache.clear();
 }
 class UpstreamError extends Error {
-    constructor(message, status = 502, retryable = true, retryAfter = 0, mayFallback = true, googleRateLimit) {
+    constructor(message, status = 502, retryable = true, retryAfter = 0, googleRateLimit) {
         super(message);
         this.status = status;
         this.retryable = retryable;
         this.retryAfter = retryAfter;
-        this.mayFallback = mayFallback;
         this.googleRateLimit = googleRateLimit;
     }
 }
 function asUpstreamError(error) {
     if (error instanceof subagentRouting_1.SubagentRoutingError)
-        return new UpstreamError(error.message, error.status, false, 0, false);
+        return new UpstreamError(error.message, error.status, false);
     if (error instanceof googleAccounts_1.GoogleAccountError)
         return new UpstreamError(error.message, error.status, false);
     return error instanceof UpstreamError ? error : new UpstreamError('Upstream connection failed.');
@@ -114,10 +113,10 @@ function validateToolArguments(value) {
             parsed = JSON.parse(value || '{}');
     }
     catch {
-        throw new UpstreamError('Upstream returned incomplete tool arguments.', 502, false, 0, false);
+        throw new UpstreamError('Upstream returned incomplete tool arguments.', 502, false);
     }
     if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed))
-        throw new UpstreamError('Upstream returned invalid tool arguments.', 502, false, 0, false);
+        throw new UpstreamError('Upstream returned invalid tool arguments.', 502, false);
 }
 /** Read only a bounded error body for classification; never expose or persist its contents. */
 async function boundedErrorBody(upstream) {
@@ -212,19 +211,7 @@ function waitForDrain(res) {
         res.once('close', closed);
     });
 }
-function buildFallbackChain(primary, allModels) {
-    const names = new Set([primary.name]);
-    const chain = [primary];
-    for (const name of primary.fallbackModels || []) {
-        const model = allModels.find((candidate) => candidate.name === name && candidate.enabled !== false);
-        if (model && !names.has(name)) {
-            names.add(name);
-            chain.push(model);
-        }
-    }
-    return chain;
-}
-/** The sole retry/fallback owner; nothing is retried after any model output was received. */
+/** Retry only the selected model, and never replay after any model output was received. */
 async function runCustomModelRequest(res, primary, originalBody, isStream, allModels, cloudEnvelope = true, kind = 'request') {
     const resolveSubagent = (selector) => (0, subagentModels_1.resolveConfiguredSubagentModel)(allModels, selector)?.name;
     let prepared;
@@ -241,8 +228,7 @@ async function runCustomModelRequest(res, primary, originalBody, isStream, allMo
         }));
         return;
     }
-    // Resolve once before trimming/translating; retries and fallback providers
-    // must preserve the primary model's choice for this compaction operation.
+    // Resolve once before trimming/translating; retries preserve the selected model's choice.
     const compactionEffort = (0, requestOptions_1.isAntigravityCompactionRequest)(originalBody) ? primary.compactionReasoningEffort : undefined;
     const toolSchemas = (0, utils_1.collectToolSchemas)(originalBody);
     const artifactContext = (0, artifactMetadata_1.collectArtifactContext)(originalBody, toolSchemas);
@@ -273,32 +259,36 @@ async function runCustomModelRequest(res, primary, originalBody, isStream, allMo
             throw new Error('Cancelled');
         prepared.context.modelName = effectiveModel.name;
         const routed = subagentRouting_1.subagentRouting.rewriteCandidate(candidate, prepared.context, resolveSubagent);
+        const usageMetadata = routed.usageMetadata;
+        const emittedCandidate = { ...routed };
+        delete emittedCandidate.usageMetadata;
+        const response = {
+            candidates: [emittedCandidate],
+            ...(usageMetadata ? { usageMetadata } : {}),
+        };
         if (!res.headersSent)
             res.writeHead(200, {
                 'Content-Type': 'text/event-stream',
                 'Cache-Control': 'no-cache',
                 'X-Accel-Buffering': 'no',
             });
-        res.write(`data: ${JSON.stringify(envelope({ candidates: [routed] }, cloudEnvelope))}\n\n`);
+        res.write(`data: ${JSON.stringify(envelope(response, cloudEnvelope))}\n\n`);
     };
     try {
-        const chain = buildFallbackChain(primary, allModels);
-        modelLoop: for (let modelIndex = 0; modelIndex < chain.length; modelIndex++) {
-            const model = chain[modelIndex];
+        const model = primary;
+        selectedModel: {
             if (signal.aborted)
-                break;
+                break selectedModel;
             if (Date.now() >= deadline) {
                 failure = new UpstreamError('Request retry budget exhausted.', 504, false);
-                break;
+                break selectedModel;
             }
             // Include transport configuration so editing a broken endpoint does not retain its open circuit.
             const circuitKey = JSON.stringify([model.name, model.apiUrl, model.apiFormat || model.provider]);
             if (!circuits.acquire(circuitKey, model.circuitBreaker)) {
                 counts.circuitSkips += 1;
-                continue;
+                break selectedModel;
             }
-            if (modelIndex > 0)
-                counts.fallbacks += 1;
             let modelFailed = false;
             const retries = kind === 'generation-test' ? 0 : Math.min(5, Math.max(0, model.maxRetries ?? 3));
             const cloudCode = model.provider === 'google-cloudcode';
@@ -359,8 +349,7 @@ async function runCustomModelRequest(res, primary, originalBody, isStream, allMo
                         // The IDE can omit thought parts when replaying completed tool calls.
                         // Recover only this conversation/provider's matching turn before budgeting.
                         const history = format === 'openai' ? reasoningReplay_1.reasoningReplayCache.restore(originalBody, model) : originalBody;
-                        // Each attempt uses its own model's prompt, so a fallback never inherits the
-                        // primary's. Added before trimming so the context budget counts it.
+                        // Each attempt uses the selected model's prompt, added before trimming so the context budget counts it.
                         const prompted = (0, requestOptions_1.appendModelSystemPrompt)(history, model.systemPrompt);
                         // A text-only provider fails the whole request when it receives an image,
                         // so strip tool-result media the model cannot use before trimming and
@@ -418,7 +407,7 @@ async function runCustomModelRequest(res, primary, originalBody, isStream, allMo
                         }
                     }
                     catch (error) {
-                        throw new UpstreamError(`Invalid model configuration: ${error.message}`, 400, false, 0, false);
+                        throw new UpstreamError(`Invalid model configuration: ${error.message}`, 400, false);
                     }
                     counts.upstreamAttempts += 1;
                     const upstreamStartedAt = Date.now();
@@ -451,18 +440,21 @@ async function runCustomModelRequest(res, primary, originalBody, isStream, allMo
                                 : (0, googleAccessErrors_1.describeGoogleAccessError)(status).message
                             : opencode && [401, 403].includes(status)
                                 ? (0, providers_1.describeOpencodeAccessError)(status, errorBody)
-                                : `Upstream returned HTTP ${status}.`}${hint}`, status, !!decision || status === 408 || status === 429 || status >= 500, retryAfter, status !== 400 && status !== 422, decision);
+                                : `Upstream returned HTTP ${status}.`}${hint}`, status, !!decision || status === 408 || status === 429 || status >= 500, retryAfter, decision);
                     }
                     if (isStream && String(upstream.headers['content-type']).includes('text/event-stream')) {
                         const decoder = new string_decoder_1.StringDecoder('utf8');
                         let buffer = '';
                         let dataLines = [];
+                        let eventName = '';
                         let emitted = false;
                         let finalReason = false;
                         let terminal = false;
                         const event = () => {
                             const data = dataLines.join('\n');
                             dataLines = [];
+                            const namedType = eventName;
+                            eventName = '';
                             if (!data)
                                 return;
                             let chunk;
@@ -481,12 +473,15 @@ async function runCustomModelRequest(res, primary, originalBody, isStream, allMo
                                 catch {
                                     throw new UpstreamError('Upstream sent malformed SSE JSON.');
                                 }
+                                if (format === 'openai-responses' && namedType && !chunk.type)
+                                    chunk.type = namedType;
                             }
                             if (chunk.error || chunk.type === 'error')
                                 throw new UpstreamError('Upstream reported a stream error.');
                             if (cloudCode && chunk.response)
                                 chunk = chunk.response;
-                            diagnostic.observe(chunk, format);
+                            if (format !== 'openai-responses')
+                                diagnostic.observe(chunk, format);
                             const delta = chunk.choices?.[0]?.delta;
                             if (delta?.content ||
                                 delta?.reasoning_content ||
@@ -496,11 +491,17 @@ async function runCustomModelRequest(res, primary, originalBody, isStream, allMo
                                 chunk.delta?.text ||
                                 chunk.delta?.thinking ||
                                 chunk.delta?.partial_json ||
-                                chunk.candidates?.[0]?.content?.parts?.length)
+                                chunk.candidates?.[0]?.content?.parts?.length ||
+                                (format === 'openai-responses' &&
+                                    /^response\.(?:output_text|reasoning|refusal|function_call_arguments)\.delta$/.test(chunk.type || '') &&
+                                    typeof chunk.delta === 'string' &&
+                                    chunk.delta.length > 0))
                                 upstreamOutput = true;
                             if (chunk.type === 'message_stop' ||
                                 chunk.choices?.[0]?.finish_reason ||
-                                chunk.candidates?.[0]?.finishReason)
+                                chunk.candidates?.[0]?.finishReason ||
+                                (format === 'openai-responses' &&
+                                    ['response.completed', 'response.incomplete', 'responses.done'].includes(chunk.type)))
                                 terminal = true;
                             if ((chunk.type === 'message_delta' && chunk.delta?.stop_reason === 'tool_use') ||
                                 chunk.choices?.[0]?.finish_reason) {
@@ -521,11 +522,15 @@ async function runCustomModelRequest(res, primary, originalBody, isStream, allMo
                             if (mapped) {
                                 if (format === 'openai')
                                     observeCandidate(mapped);
-                                if (mapped.content?.parts?.length)
+                                if (format === 'openai-responses' && mapped.usageMetadata)
+                                    diagnostic.observe({ usageMetadata: mapped.usageMetadata }, 'google');
+                                if (mapped.content?.parts?.length) {
                                     emitted = true;
+                                    upstreamOutput = true;
+                                }
                                 if (mapped.finishReason && mapped.finishReason !== 'OTHER')
                                     finalReason = true;
-                                // A role-only or empty completion must not commit headers and prevent fallback.
+                                // A role-only or empty completion must not commit headers before output exists.
                                 if (emitted)
                                     writeCandidate(mapped);
                             }
@@ -539,6 +544,8 @@ async function runCustomModelRequest(res, primary, originalBody, isStream, allMo
                                     event();
                                 else if (line.startsWith('data:'))
                                     dataLines.push(line.slice(5).replace(/^ /, ''));
+                                else if (line.startsWith('event:'))
+                                    eventName = line.slice(6).trim();
                             }
                         };
                         for await (const bytes of upstream) {
@@ -582,7 +589,8 @@ async function runCustomModelRequest(res, primary, originalBody, isStream, allMo
                             throw new UpstreamError('Upstream returned an error response.');
                         if (cloudCode && parsed.response)
                             parsed = parsed.response;
-                        diagnostic.observe(parsed, format);
+                        if (format !== 'openai-responses')
+                            diagnostic.observe(parsed, format);
                         if ((format === 'openai' && !parsed.choices?.[0]?.message) ||
                             (format === 'anthropic' && !Array.isArray(parsed.content)))
                             throw new UpstreamError('Upstream returned an invalid completion.');
@@ -598,6 +606,8 @@ async function runCustomModelRequest(res, primary, originalBody, isStream, allMo
                         if (format === 'openai')
                             for (const candidate of mapped.candidates)
                                 observeCandidate(candidate);
+                        if (format === 'openai-responses' && mapped.usageMetadata)
+                            diagnostic.observe({ usageMetadata: mapped.usageMetadata }, 'google');
                         if (kind === 'generation-test' &&
                             !mapped.candidates.some((candidate) => {
                                 const content = candidate
@@ -608,7 +618,7 @@ async function runCustomModelRequest(res, primary, originalBody, isStream, allMo
                             // The short test can exhaust its output budget despite a healthy account.
                             // Record the accepted upstream response before the logical test failure.
                             accountLease?.release({ status, latencyMs: headerLatencyMs });
-                            throw new UpstreamError('The provider did not return generated text. Check the model and test output budget.', 502, false, 0, false);
+                            throw new UpstreamError('The provider did not return generated text. Check the model and test output budget.', 502, false, 0);
                         }
                         if (isStream) {
                             for (const candidate of mapped.candidates)
@@ -647,11 +657,11 @@ async function runCustomModelRequest(res, primary, originalBody, isStream, allMo
                     });
                     if (signal.aborted) {
                         circuits.cancel(circuitKey);
-                        break modelLoop;
+                        break;
                     }
                     if (res.headersSent || upstreamOutput) {
                         circuits.fail(circuitKey, model.circuitBreaker);
-                        break modelLoop;
+                        break;
                     }
                     if (accountLease &&
                         attempt < accountCount - 1 &&
@@ -679,6 +689,7 @@ async function runCustomModelRequest(res, primary, originalBody, isStream, allMo
                     signal.removeEventListener('abort', abort);
                     request?.destroy();
                     accountLease?.release();
+                    (0, responses_1.cleanupResponsesStream)(stateKey, stateKey);
                     clearRequestState(stateKey);
                 }
             }
@@ -686,8 +697,6 @@ async function runCustomModelRequest(res, primary, originalBody, isStream, allMo
                 circuits.fail(circuitKey, model.circuitBreaker);
             else
                 circuits.cancel(circuitKey);
-            if (!failure.mayFallback)
-                break;
         }
         if (!signal.aborted && !res.writableEnded && !res.destroyed) {
             if (res.headersSent)

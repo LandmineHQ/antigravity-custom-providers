@@ -42,6 +42,7 @@ var __importDefault = (this && this.__importDefault) || function (mod) {
 };
 Object.defineProperty(exports, "__esModule", { value: true });
 exports.setLanguageServerPortResolver = setLanguageServerPortResolver;
+exports.isProviderConfigurationActive = isProviderConfigurationActive;
 exports.loadCustomModels = loadCustomModels;
 exports.startProxy = startProxy;
 exports.stopProxy = stopProxy;
@@ -90,6 +91,7 @@ const modelIdentity_1 = require("./modelIdentity");
 // Custom request transport and model storage
 const customRequest_1 = require("./proxy/customRequest");
 const modelStore_1 = require("./modelStore");
+const nativeModelRedirects_1 = require("./nativeModelRedirects");
 const listen_1 = require("./proxy/listen");
 const subagentRouting_1 = require("./proxy/subagentRouting");
 const subagentModels_1 = require("./proxy/subagentModels");
@@ -120,7 +122,48 @@ function getCustomModelsPath() {
     const geminiDir = serviceDataDirectory || path.join(require('electron').app.getPath('home'), '.gemini', 'antigravity');
     return path.join(geminiDir, 'custom_models.json');
 }
+const activatedProviderDirectories = new Set();
+function providerRuntime() {
+    const directory = path.dirname(getCustomModelsPath());
+    if (!fs.existsSync(path.join(directory, 'providers.yaml')) && !activatedProviderDirectories.has(directory))
+        return undefined;
+    activatedProviderDirectories.add(directory);
+    // Deferred loading keeps legacy installations untouched until a confirmed migration creates YAML.
+    return require('./providerRuntime').getProviderRuntime(directory, cryptoStore);
+}
+/** YAML catalogs are injected before LS conversion, so its authenticated native RPC remains untouched. */
+function isProviderConfigurationActive() { return !!providerRuntime(); }
+function providerGenerationModel(selectors, body) {
+    const runtime = providerRuntime();
+    if (!runtime)
+        return undefined;
+    try {
+        const nested = body?.request && typeof body.request === 'object' ? body.request : body;
+        const labels = nested?.labels;
+        const requestType = typeof body?.requestType === 'string' ? body.requestType :
+            typeof body?.request_type === 'string' ? body.request_type : undefined;
+        const internal = require('./providerRuntime').isKnownInternalRequestType(requestType);
+        const selections = require('./providerNativeSelection').getProviderNativeSelectionHost(runtime);
+        const provenance = internal ? undefined : selections.provenance(labels, selectors);
+        const resolution = runtime.resolve(selectors, { ...provenance, requestType });
+        // Native custom conversations must complete their host persistence acknowledgement first.
+        // Ad-hoc API calls without native cascade metadata remain supported.
+        if (!internal && !provenance && resolution.kind === 'custom' && labels && typeof labels === 'object' &&
+            typeof labels.cascade_id === 'string')
+            throw new NativeModelRedirectError('Native session selection was not acknowledged. Reload the native page and reselect the model before generating.');
+        return resolution.kind === 'custom' ? resolution.model : undefined;
+    }
+    catch (error) {
+        throw new NativeModelRedirectError(error instanceof Error ? error.message : 'Provider configuration is unavailable.');
+    }
+}
 function modelIdentities(models, upstream) {
+    const runtime = providerRuntime();
+    if (runtime)
+        return new Map(runtime.nativeCatalog(upstream).variants.map((variant) => [variant.identityName, {
+                name: variant.identityName, catalogId: variant.catalogId,
+                placeholderId: variant.placeholderId, placeholderValue: variant.placeholderValue,
+            }]));
     try {
         // Include disabled entries so toggling an effort variant cannot reassign another model's identity.
         const saved = (0, modelStore_1.readModelConfig)(getCustomModelsPath()).filter((model) => typeof model.name === 'string' && model.name);
@@ -164,7 +207,40 @@ function matchCustomModel(models, ...selectors) {
                 selector === identity.placeholderValue));
     });
 }
+class NativeModelRedirectError extends Error {
+    constructor() {
+        super(...arguments);
+        this.status = 503;
+    }
+}
+function matchNativeGenerationRedirect(models, ...selectors) {
+    let redirects;
+    try {
+        // Read on every generation request so saved changes take effect without restarting.
+        redirects = (0, nativeModelRedirects_1.readNativeModelRedirects)(path.dirname(getCustomModelsPath())).redirects;
+    }
+    catch {
+        throw new NativeModelRedirectError('Native model redirect configuration cannot be read. Fix it in Native model redirects before generating. Google forwarding is disabled for this request.');
+    }
+    for (const selector of selectors) {
+        if (typeof selector !== 'string')
+            continue;
+        const rule = redirects.find((item) => item.enabled && item.sourceModel === selector.replace(/^models\//, ''));
+        if (!rule)
+            continue;
+        const target = models.find((model) => model.name === rule.targetModel && model.enabled !== false);
+        if (!target) {
+            throw new NativeModelRedirectError(`Native model ${selector} is redirected to ${rule.targetModel}, but that saved model is missing, disabled or invalid. Google forwarding is disabled for this request.`);
+        }
+        electron_log_1.default.info(`[Proxy] Redirecting native generation: ${selector} => ${target.name} (${target.externalModelName})`);
+        return target;
+    }
+    return undefined;
+}
 function customCloudCodeCatalog(upstream = {}) {
+    const runtime = providerRuntime();
+    if (runtime)
+        return runtime.nativeCatalog(upstream).catalog;
     const models = loadCustomModels();
     const identities = modelIdentities(models, upstream);
     const labels = (0, modelCatalog_1.catalogDisplayNames)(models, upstream);
@@ -244,6 +320,9 @@ function getAdvertisedModelCapabilities(model) {
 const checkedConfigBackups = new Set();
 // ─── Model Loading ────────────────────────────────────────────────────────
 function loadCustomModels() {
+    const runtime = providerRuntime();
+    if (runtime)
+        return runtime.models();
     const filePath = getCustomModelsPath();
     // eslint-disable-next-line @typescript-eslint/no-var-requires
     const { validateCustomModel } = require('./schemaValidator');
@@ -493,6 +572,9 @@ function forwardCloudCodeCatalog(req, res, body, targetUrl) {
     googleReq.end();
 }
 function optedInOrchestratorRoleIds() {
+    const runtime = providerRuntime();
+    if (runtime)
+        return runtime.nativeCatalog().roles;
     const models = loadCustomModels();
     // The language server polls listExperiments; without an opted-in model, skip the identity
     // allocation (a file lock and a write) and forward the response untouched.
@@ -575,6 +657,15 @@ function forwardCloudCodeExperiments(req, res, body, targetUrl, roleIds) {
                 try {
                     const parsed = JSON.parse(rawBody.toString('utf8'));
                     const merged = (0, modelCatalog_1.mergeOrchestratorModelRoles)(parsed, roleIds);
+                    const roleFlag = Array.isArray(parsed?.flags)
+                        ? parsed.flags.find((entry) => entry?.name === 'orchestrator-model-roles') : undefined;
+                    electron_log_1.default.info('[Proxy] Role flag synchronization diagnostic:', JSON.stringify({
+                        status: googleRes.statusCode, encoding: encoding || 'identity',
+                        rootKeys: parsed && typeof parsed === 'object' ? Object.keys(parsed).slice(0, 20) : [],
+                        flagsArray: Array.isArray(parsed?.flags), flagCount: Array.isArray(parsed?.flags) ? parsed.flags.length : 0,
+                        roleFlagKeys: roleFlag ? Object.keys(roleFlag) : [], changed: merged.changed,
+                        orchestrators: roleIds.orchestrators.length, executors: roleIds.executors.length,
+                    }));
                     if (merged.changed) {
                         outBody = Buffer.from(JSON.stringify(merged.payload), 'utf8');
                         delete resHeaders['content-encoding'];
@@ -1397,9 +1488,11 @@ function handleRequest(req, res) {
                         actualGeminiBody.labels = reqJson.labels;
                     const requestedCustomModel = matchCustomModel(customModels, modelName, modelId);
                     const prepared = subagentRouting_1.subagentRouting.prepareRequest(actualGeminiBody, (selector) => (0, subagentModels_1.resolveConfiguredSubagentModel)(customModels, selector)?.name, requestedCustomModel?.name);
-                    const matchedCustomModel = prepared.modelName
-                        ? (0, subagentModels_1.resolveConfiguredSubagentModel)(customModels, prepared.modelName)
-                        : requestedCustomModel;
+                    const matchedCustomModel = providerRuntime()
+                        ? providerGenerationModel(prepared.modelName ? [prepared.modelName] : [modelName, modelId], reqJson)
+                        : prepared.modelName
+                            ? (0, subagentModels_1.resolveConfiguredSubagentModel)(customModels, prepared.modelName)
+                            : requestedCustomModel ?? matchNativeGenerationRedirect(customModels, modelName, modelId);
                     if (matchedCustomModel) {
                         electron_log_1.default.info(`[Proxy] Intercepting Cloud Code generation for custom model: ${modelName} => ${matchedCustomModel.displayName}`);
                         const isStream = req.url.includes('streamGenerateContent') || req.url.includes('alt=sse');
@@ -1427,7 +1520,7 @@ function handleRequest(req, res) {
                 }
             }
             catch (err) {
-                if (err instanceof subagentRouting_1.SubagentRoutingError) {
+                if (err instanceof subagentRouting_1.SubagentRoutingError || err instanceof NativeModelRedirectError) {
                     res.writeHead(err.status, { 'Content-Type': 'application/json' });
                     res.end(JSON.stringify({ error: { message: err.message } }));
                     return;
@@ -1458,9 +1551,11 @@ function handleRequest(req, res) {
                 const geminiBody = JSON.parse(bodyStr);
                 const requestedCustomModel = matchCustomModel(customModels, matchedModelName);
                 const prepared = subagentRouting_1.subagentRouting.prepareRequest(geminiBody, (selector) => (0, subagentModels_1.resolveConfiguredSubagentModel)(customModels, selector)?.name, requestedCustomModel?.name);
-                const matchedCustomModel = prepared.modelName
-                    ? (0, subagentModels_1.resolveConfiguredSubagentModel)(customModels, prepared.modelName)
-                    : requestedCustomModel;
+                const matchedCustomModel = providerRuntime()
+                    ? providerGenerationModel(prepared.modelName ? [prepared.modelName] : [matchedModelName], geminiBody)
+                    : prepared.modelName
+                        ? (0, subagentModels_1.resolveConfiguredSubagentModel)(customModels, prepared.modelName)
+                        : requestedCustomModel ?? matchNativeGenerationRedirect(customModels, matchedModelName);
                 if (matchedCustomModel) {
                     resolveFileData(prepared.body, req.headers, res).then(() => {
                         handleCustomModelRequest(res, matchedCustomModel, prepared.body, isStandardStream, false);
@@ -1476,10 +1571,12 @@ function handleRequest(req, res) {
                 return;
             }
             catch (e) {
-                electron_log_1.default.error('[Proxy] JSON parse error in request body:', e);
-                res.writeHead(e instanceof subagentRouting_1.SubagentRoutingError ? e.status : 400, { 'Content-Type': 'application/json' });
+                const routingError = e instanceof subagentRouting_1.SubagentRoutingError || e instanceof NativeModelRedirectError;
+                if (!routingError)
+                    electron_log_1.default.error('[Proxy] JSON parse error in request body:', e);
+                res.writeHead(routingError ? e.status : 400, { 'Content-Type': 'application/json' });
                 res.end(JSON.stringify({
-                    error: { message: e instanceof subagentRouting_1.SubagentRoutingError ? e.message : 'Invalid JSON request body' },
+                    error: { message: routingError ? e.message : 'Invalid JSON request body' },
                 }));
                 return;
             }

@@ -6,10 +6,13 @@ import path from 'node:path';
 import { createHash } from 'node:crypto';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { execFile } from 'node:child_process';
+import { createRequire, isBuiltin } from 'node:module';
 import { promisify } from 'node:util';
 import * as asar from '@electron/asar';
-import { planRuntimePatch } from './runtime-patch.mjs';
+import { NATIVE_WEB_BUNDLE_FILE, planRuntimePatch } from './runtime-patch.mjs';
 import { planLanguageServerBinary } from './language-server-binary-patch.mjs';
+import { extractEmbeddedWebBundle, patchNativeFrontend } from './native-frontend-patch.mjs';
+import { patchMainSource } from './native-selection-patch.mjs';
 
 const PROJECT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 // Where 2.0.x and earlier kept restore data: inside the installation. Still read, and moved out.
@@ -23,6 +26,7 @@ export const REQUIRED_BUILD_FILES = [
   'contextUsagePreload.js',
   'customIpc.js',
   'modelStore.js',
+  'nativeModelRedirects.js',
   'modelManagement.js',
   'modelActions.js',
   'chatContext.js',
@@ -36,6 +40,19 @@ export const REQUIRED_BUILD_FILES = [
   'googleOnboarding.js',
   'googleAccessErrors.js',
   'providers.js',
+  'providerConfig.js',
+  'providerConfigMerge.js',
+  'providerConfigStore.js',
+  'providerCredentials.js',
+  'providerMigration.js',
+  'providerIdentityMigration.js',
+  'providerNativeCatalog.js',
+  'providerNativeSelection.js',
+  'providerRuntime.js',
+  'providerService.js',
+  'providerManagement.js',
+  'providerManagerUi.js',
+  'sessionModelSnapshots.js',
   'proxy.js',
   'cryptoStore.js',
   'schemaValidator.js',
@@ -51,6 +68,7 @@ export const REQUIRED_BUILD_FILES = [
   'proxy/requestOptions.js',
   'proxy/circuitBreaker.js',
   'proxy/translators/openai.js',
+  'proxy/translators/responses.js',
   'proxy/translators/anthropic.js',
   'proxy/translators/google.js',
   'proxy/translators/ollama.js',
@@ -62,6 +80,127 @@ export const REQUIRED_BUILD_FILES = [
   'proxy/translators/utils.js',
   'proxy/translators/images.js',
 ];
+
+export { NATIVE_WEB_BUNDLE_FILE };
+const YAML_DESTINATION = 'dist/modelPatch/node_modules/yaml/';
+const require = createRequire(import.meta.url);
+
+/** Copy the installed Node YAML runtime as bytes, without loading any package code. */
+export function planRuntimeDependencies(yamlRoot) {
+  // A package-manager link at the package root is expected (pnpm); never ship links within it.
+  let root;
+  try {
+    root = fs.realpathSync(yamlRoot || path.dirname(require.resolve('yaml/package.json')));
+  } catch {
+    fail('DEPENDENCY_MISSING', 'The installed YAML runtime is unavailable.');
+  }
+  const contents = new Map();
+  let pkg;
+  try {
+    pkg = JSON.parse(fs.readFileSync(path.join(root, 'package.json'), 'utf8'));
+  } catch {
+    fail('DEPENDENCY_MISSING', 'Cannot read the installed yaml package metadata.');
+  }
+  if (
+    pkg.name !== 'yaml' ||
+    !/^2\./.test(pkg.version) ||
+    pkg.type !== 'commonjs' ||
+    pkg.main !== './dist/index.js' ||
+    pkg.exports?.['.']?.node !== './dist/index.js' ||
+    Object.keys(pkg.dependencies || {}).length ||
+    Object.keys(pkg.optionalDependencies || {}).length
+  )
+    fail('UNSUPPORTED_DEPENDENCY', 'Expected the self-contained YAML 2 CommonJS runtime.');
+  for (const { name, stat } of walk(root)) {
+    if (stat.isSymbolicLink()) fail('UNSAFE_BUILD', `Runtime dependency contains a link: yaml/${name}`);
+    if (stat.isDirectory()) continue;
+    if (!stat.isFile()) fail('UNSAFE_BUILD', `Unsupported runtime dependency file: yaml/${name}`);
+    if (name === 'package.json' || name === 'LICENSE' || (name.startsWith('dist/') && name.endsWith('.js'))) {
+      contents.set(name, fs.readFileSync(path.join(root, name)));
+    }
+  }
+  if (!contents.has('LICENSE') || !contents.has('dist/index.js'))
+    fail('DEPENDENCY_MISSING', 'The installed YAML package is missing its Node entry point or license.');
+  for (const [name, bytes] of contents) {
+    if (!name.endsWith('.js')) continue;
+    for (const match of bytes.toString('utf8').matchAll(/require\(['"]([^'"]+)['"]\)/g)) {
+      const dependency = match[1];
+      if (isBuiltin(dependency)) continue;
+      const resolved = path.posix.normalize(path.posix.join(path.posix.dirname(name), dependency));
+      if (!dependency.startsWith('.') || !contents.has(resolved))
+        fail('DEPENDENCY_MISSING', `YAML runtime closure is incomplete: ${name} requires ${dependency}.`);
+    }
+  }
+  return new Map([...contents].map(([name, bytes]) => [`${YAML_DESTINATION}${name}`, bytes]));
+}
+
+const CRC32_TABLE = Uint32Array.from({ length: 256 }, (_, value) => {
+  for (let bit = 0; bit < 8; bit++) value = (value >>> 1) ^ (value & 1 ? 0xedb88320 : 0);
+  return value >>> 0;
+});
+function crc32(bytes) {
+  let crc = 0xffffffff;
+  for (const byte of bytes) crc = (crc >>> 8) ^ CRC32_TABLE[(crc ^ byte) & 255];
+  return (crc ^ 0xffffffff) >>> 0;
+}
+
+/** Deterministic stored ZIP, accepted by the verified native --web_bundle_path ZIP reader. */
+export function createWebBundleZip(entries) {
+  const local = [],
+    central = [];
+  let offset = 0,
+    total = 0;
+  if (!(entries instanceof Map) || !entries.size || entries.size > 20000)
+    fail('UNSUPPORTED_NATIVE_FRONTEND', 'Expected a bounded map of native web resources.');
+  for (const [name, bytes] of [...entries].sort(([a], [b]) => a.localeCompare(b, 'en'))) {
+    if (
+      typeof name !== 'string' ||
+      !name ||
+      /[\\:\u0000]/.test(name) ||
+      name.split('/').some((part) => !part || part === '.' || part === '..') ||
+      !Buffer.isBuffer(bytes)
+    )
+      fail('UNSUPPORTED_NATIVE_FRONTEND', 'Unsafe native web resource path or contents.');
+    const filename = Buffer.from(name);
+    if (filename.length > 65535 || bytes.length > 64 * 1024 * 1024 || (total += bytes.length) > 256 * 1024 * 1024)
+      fail('UNSUPPORTED_NATIVE_FRONTEND', 'Native web resource size limit exceeded.');
+    const header = Buffer.alloc(30);
+    header.writeUInt32LE(0x04034b50);
+    header.writeUInt16LE(20, 4);
+    header.writeUInt16LE(0x800, 6); // UTF-8 paths, stored compression.
+    header.writeUInt16LE(0x21, 12); // 1980-01-01, deterministic DOS date.
+    header.writeUInt32LE(crc32(bytes), 14);
+    header.writeUInt32LE(bytes.length, 18);
+    header.writeUInt32LE(bytes.length, 22);
+    header.writeUInt16LE(filename.length, 26);
+    local.push(header, filename, bytes);
+    const directory = Buffer.alloc(46);
+    directory.writeUInt32LE(0x02014b50);
+    directory.writeUInt16LE(20, 4);
+    header.copy(directory, 6, 4, 28);
+    directory.writeUInt32LE(offset, 42);
+    central.push(directory, filename);
+    offset += header.length + filename.length + bytes.length;
+  }
+  const directory = Buffer.concat(central);
+  const end = Buffer.alloc(22);
+  end.writeUInt32LE(0x06054b50);
+  end.writeUInt16LE(entries.size, 8);
+  end.writeUInt16LE(entries.size, 10);
+  end.writeUInt32LE(directory.length, 12);
+  end.writeUInt32LE(offset, 16);
+  return Buffer.concat([...local, directory, end]);
+}
+
+/** Always derive the controlled bundle from the verified ORIGINAL LS, never patched web resources. */
+export function planNativeWebBundle(binaryBytes) {
+  if (!Buffer.isBuffer(binaryBytes) || !binaryBytes.length)
+    fail('UNSUPPORTED_NATIVE_FRONTEND', 'The original language-server binary is required to prepare its web bundle.');
+  const entries = extractEmbeddedWebBundle(binaryBytes);
+  const main = entries.get('main.js');
+  entries.set('main.js', Buffer.from(patchMainSource(patchNativeFrontend(main.toString('utf8')))));
+  return { bytes: createWebBundleZip(entries), resourceCount: entries.size };
+}
 
 function fail(code, message) {
   const error = new Error(`${code}: ${message}`);
@@ -325,8 +464,11 @@ export function preflight(options = {}) {
   const state = readState(resources, options);
   const current = fingerprint(resources);
   const dist = path.resolve(options.dist || path.join(PROJECT, 'dist'));
+  const plan = options.restore ? null : binaryPlan(resources, options.patchLanguageServer);
   let vendorFiles = files;
   let runtimePatch;
+  let runtimeDependencies;
+  let nativeWebBundle;
   if (!options.restore) {
     for (const item of REQUIRED_BUILD_FILES) {
       const filename = path.join(dist, item);
@@ -342,20 +484,35 @@ export function preflight(options = {}) {
       vendorFiles = locations(verifyBackup(state));
       info = inspectArchive(vendorFiles.archive);
     }
+    runtimeDependencies = planRuntimeDependencies();
+    nativeWebBundle = planNativeWebBundle(exists(vendorFiles.binary) ? fs.readFileSync(vendorFiles.binary) : null);
+    nativeWebBundle.path = path.join(files.unpacked, NATIVE_WEB_BUNDLE_FILE);
     runtimePatch = planRuntimePatch(
       (name) => extractFile(vendorFiles.archive, name),
       (name) => fs.readFileSync(path.join(dist, name)),
       options.userDataDir,
+      nativeWebBundle.path,
     );
   }
-  const plan = options.restore ? null : binaryPlan(resources, options.patchLanguageServer);
   if (options.restore && (!state || !equal(state.patched, current))) {
     fail(
       'RESTORE_REFUSED',
       'The current app does not match this installer’s last patched archive, unpacked files, and binary. An app update or external change must not be overwritten.',
     );
   }
-  return { resources, files, ...info, state, current, dist, plan, vendorFiles, runtimePatch };
+  return {
+    resources,
+    files,
+    ...info,
+    state,
+    current,
+    dist,
+    plan,
+    vendorFiles,
+    runtimePatch,
+    runtimeDependencies,
+    nativeWebBundle,
+  };
 }
 function copyIfPresent(source, destination) {
   if (exists(source))
@@ -384,7 +541,10 @@ export function inspectForUpdate(options = {}) {
   const current = fingerprint(resources);
   if (obsolete(state, current, info.version)) return { resources, version: info.version, status: 'unmanaged' };
   if (state && !equal(state.patched, current)) {
-    fail('RESTORE_REFUSED', 'This installation changed after patching, possibly during an update. Do not restore an older backup over it.');
+    fail(
+      'RESTORE_REFUSED',
+      'This installation changed after patching, possibly during an update. Do not restore an older backup over it.',
+    );
   }
   if (state) verifyBackup(state);
   return { resources, version: info.version, status: state ? 'managed' : 'unmanaged' };
@@ -393,7 +553,7 @@ export async function packPreservingUnpacked(source, candidate, originalEntries)
   const original = new Map(originalEntries.map(({ name, entry }) => [name, entry]));
   const streams = walk(source).map(({ name, stat }) => {
     const before = original.get(name);
-    let unpacked = Boolean(before?.unpacked);
+    let unpacked = name === NATIVE_WEB_BUNDLE_FILE || Boolean(before?.unpacked);
     for (
       let ancestor = path.posix.dirname(name);
       !unpacked && ancestor !== '.';
@@ -550,9 +710,14 @@ export async function deploy(options = {}, operations = {}) {
         fs.mkdirSync(path.dirname(target), { recursive: true });
         fs.copyFileSync(path.join(info.dist, file), target);
       }
-      for (const [name, contents] of info.runtimePatch) {
+      for (const [name, contents] of [
+        ...info.runtimePatch,
+        ...info.runtimeDependencies,
+        [NATIVE_WEB_BUNDLE_FILE, info.nativeWebBundle.bytes],
+      ]) {
         const target = path.join(source, name);
         assertNoLinks(source, target);
+        fs.mkdirSync(path.dirname(target), { recursive: true });
         fs.writeFileSync(target, contents);
       }
       const marker = path.join(source, 'antigravity-proxy.json');
@@ -571,10 +736,19 @@ export async function deploy(options = {}, operations = {}) {
         )
           fail('PACK_INVALID', `Packaged patch does not match the build: ${file}`);
       }
-      for (const [name, contents] of info.runtimePatch) {
+      for (const [name, contents] of [
+        ...info.runtimePatch,
+        ...info.runtimeDependencies,
+        [NATIVE_WEB_BUNDLE_FILE, info.nativeWebBundle.bytes],
+      ]) {
         if (!extractFile(candidate.archive, name).equals(contents))
-          fail('PACK_INVALID', `Packaged runtime hook does not match preflight: ${name}`);
+          fail('PACK_INVALID', `Packaged runtime file does not match preflight: ${name}`);
       }
+      if (
+        !asar.statFile(candidate.archive, path.normalize(NATIVE_WEB_BUNDLE_FILE)).unpacked ||
+        !fs.readFileSync(path.join(candidate.unpacked, NATIVE_WEB_BUNDLE_FILE)).equals(info.nativeWebBundle.bytes)
+      )
+        fail('PACK_INVALID', 'Native web bundle is not available as the expected unpacked ZIP.');
       copyIfPresent(files.binary, candidate.binary);
       if (info.plan.bytes) {
         fs.writeFileSync(candidate.binary, info.plan.bytes);

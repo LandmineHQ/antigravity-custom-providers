@@ -388,8 +388,8 @@ are not followed. Image inputs keep their existing credential-free handling.
 These checks protect the local service from foreign browser origins; they are
 not authentication of every process on the same computer. Local native callers
 remain trusted. IDE management and MCP endpoints additionally require the owned
-service token. Use the [authenticated gateway](../gateway/README.md#remote-access)
-for remote access rather than exposing the local proxy.
+service token. The desktop and IDE proxies are local services, not a supported
+remote-access endpoint; do not expose them directly to a network.
 
 Credential-store diagnostics use `electron-log` directly, including in the
 addon loaded by the preserved vendor runtime. Failures use fixed messages and

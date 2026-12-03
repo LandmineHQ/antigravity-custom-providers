@@ -39,7 +39,6 @@ exports.modelListUrl = modelListUrl;
 exports.createModelManager = createModelManager;
 const http = __importStar(require("node:http"));
 const https = __importStar(require("node:https"));
-const fs = __importStar(require("node:fs"));
 const path = __importStar(require("node:path"));
 const modelStore_1 = require("./modelStore");
 const providers_1 = require("./providers");
@@ -360,36 +359,6 @@ function createModelManager(directory, codec, openExternal, overrides = {}) {
             (0, googleAccounts_1.resetGoogleAccountState)(id);
         return { success: true, count: models.length };
     }
-    const gatewayFile = path.join(directory, 'gateway_connection.json');
-    function gatewayRaw() {
-        try {
-            return JSON.parse(fs.readFileSync(gatewayFile, 'utf8'));
-        }
-        catch (error) {
-            if (error.code === 'ENOENT')
-                return { url: 'http://127.0.0.1:51000', dashboardUrl: 'http://127.0.0.1:51001', token: '' };
-            throw error;
-        }
-    }
-    function resolveGateway(input) {
-        const previous = gatewayRaw();
-        const connection = input ? { ...previous, ...input } : previous;
-        connection.url = checkedUrl(connection.url).toString().replace(/\/$/, '');
-        if (input &&
-            checkedUrl(connection.url).origin !== checkedUrl(previous.url).origin &&
-            (!input.token || (0, modelStore_1.isMaskedSecret)(input.token))) {
-            throw new Error('Enter the token for the new gateway address');
-        }
-        if (connection.dashboardUrl)
-            connection.dashboardUrl = checkedUrl(connection.dashboardUrl).toString();
-        connection.token =
-            (0, modelStore_1.isMaskedSecret)(connection.token) || connection.token === undefined
-                ? (0, modelStore_1.decodeSecret)(previous.token, codec)
-                : (0, modelStore_1.decodeSecret)(connection.token, codec);
-        if (!connection.token)
-            throw new Error('Gateway access token is required. Run gateway setup to obtain it.');
-        return connection;
-    }
     function resolveProbe(input) {
         const stored = input.name ? store.read().find((model) => model.name === input.name) : undefined;
         const model = { ...(stored || {}), ...input };
@@ -547,13 +516,6 @@ function createModelManager(directory, codec, openExternal, overrides = {}) {
             return { success: true, models: [...models.values()], status: response.status };
         }
         throw new Error('Model discovery exceeded the maximum number of pages');
-    }
-    async function gatewayModels(input) {
-        const connection = resolveGateway(input);
-        const response = await requestJson(`${connection.url}/models`, { Authorization: `Bearer ${connection.token}` });
-        if (response.status !== 200)
-            throw new Error(statusError(response.status));
-        return { connection, models: parseModels(response.data) };
     }
     return {
         store,
@@ -822,49 +784,6 @@ function createModelManager(directory, codec, openExternal, overrides = {}) {
                     .filter((r) => r.status === 'fulfilled')
                     .map((r) => r.value),
             };
-        },
-        getGateway() {
-            const connection = gatewayRaw();
-            return { ...connection, token: connection.token ? '********' : '' };
-        },
-        saveGateway(input) {
-            const connection = resolveGateway(input);
-            (0, modelStore_1.writeJsonAtomic)(gatewayFile, { ...connection, token: codec.encryptString(connection.token) });
-            return { success: true };
-        },
-        async testGateway(input) {
-            const { models } = await gatewayModels(input);
-            return { success: true, message: `Gateway authenticated; ${models.length} model aliases available`, models };
-        },
-        async importGatewayModels(input) {
-            const { connection, models } = await gatewayModels(input);
-            if (!models.length)
-                throw new Error('Gateway has no model aliases. Add them in the dashboard first.');
-            const incoming = models.map((model) => ({
-                name: `models/gateway-${model.id}`,
-                externalModelName: model.id,
-                displayName: `${model.displayName} (Gateway)`,
-                provider: 'google',
-                apiFormat: 'google',
-                gateway: true,
-                contextWindow: model.contextWindow ?? 128000,
-                supportsVision: model.supportsVision ?? false,
-                supportsThinking: model.supportsThinking ?? false,
-                ...(model.maxOutputTokens ? { maxOutputTokens: model.maxOutputTokens } : {}),
-                apiUrl: `${connection.url}/v1beta`,
-                apiKey: connection.token,
-                enabled: true,
-            }));
-            const count = store.import({ models: incoming });
-            (0, modelStore_1.writeJsonAtomic)(gatewayFile, { ...connection, token: codec.encryptString(connection.token) });
-            return { success: true, count };
-        },
-        async openDashboard() {
-            const connection = gatewayRaw();
-            if (!connection.dashboardUrl)
-                throw new Error('Set the dashboard URL first');
-            await openExternal(checkedUrl(connection.dashboardUrl).toString());
-            return { success: true };
         },
     };
 }

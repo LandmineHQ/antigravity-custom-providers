@@ -72,6 +72,8 @@ export function normalizeModelConfig(payload: unknown): ModelEntry[] {
     if (model.useRawBaseUrl !== undefined && model.rawUrl === undefined) model.rawUrl = model.useRawBaseUrl;
     if (model.supportsImages !== undefined && model.supportsVision === undefined)
       model.supportsVision = model.supportsImages;
+    // Legacy fallback fields are read as-is for migration preview and warnings.
+    // Save/import validation rejects them; reading must not discard their values.
     if (typeof model.fallbackModel === 'string' && !model.fallbackModels) model.fallbackModels = [model.fallbackModel];
     delete model.extraHeaders;
     delete model.useRawBaseUrl;
@@ -250,21 +252,11 @@ export class ModelStore {
     const index = models.findIndex((model) => model.name === replaceName);
     if (index < 0) models.push(prepared);
     else models[index] = prepared;
-    if (input.originalName && sourceName !== target) {
-      for (const model of models) {
-        if (Array.isArray(model.fallbackModels))
-          model.fallbackModels = model.fallbackModels.map((name) => (name === sourceName ? target : name));
-      }
-    }
     writeJsonAtomic(this.filename, { models });
   }
 
   delete(name: string): void {
     const models = this.read().filter((model) => model.name !== name);
-    for (const model of models) {
-      if (Array.isArray(model.fallbackModels))
-        model.fallbackModels = model.fallbackModels.filter((item) => item !== name);
-    }
     writeJsonAtomic(this.filename, { models });
   }
 

@@ -96,7 +96,9 @@ function applyCompactionEffort(
     else delete result.output_config;
   }
   const budget = { none: 0, minimal: 1024, low: 1024, medium: 4096, high: 8192, xhigh: 16384 }[effort];
-  if (format === 'openai') {
+  if (format === 'openai-responses') {
+    result.reasoning = { ...reasoning, effort };
+  } else if (format === 'openai') {
     // OpenRouter's unified reasoning object also covers non-OpenAI models.
     const openRouter = model.provider === 'openrouter' || /^https:\/\/openrouter\.ai(?:\/|$)/i.test(model.apiUrl);
     if (openRouter)
@@ -149,6 +151,64 @@ function applyCompactionEffort(
         thinkingBudget: effort === 'none' && /(?:^|\/)gemini-2\.5-pro(?:-|$)/.test(name) ? 128 : budget,
       };
     }
+    result.generationConfig = generation;
+  }
+}
+
+function applyExplicitReasoningWire(
+  result: Record<string, unknown>,
+  model: CustomModel,
+  format: ApiFormat,
+): void {
+  if (model.reasoningEffortWire === undefined) return;
+  const wire = model.reasoningEffortWire;
+  if (format === 'openai' || format === 'openai-responses') {
+    delete result.reasoning_effort;
+    const reasoning =
+      result.reasoning && typeof result.reasoning === 'object' && !Array.isArray(result.reasoning)
+        ? { ...(result.reasoning as Record<string, unknown>) }
+        : {};
+    delete reasoning.effort;
+    delete reasoning.enabled;
+    delete reasoning.max_tokens;
+    if (format === 'openai-responses' && wire !== null) reasoning.effort = wire;
+    if (Object.keys(reasoning).length) result.reasoning = reasoning;
+    else delete result.reasoning;
+    if (format === 'openai' && wire !== null) result.reasoning_effort = wire;
+    return;
+  }
+  if (format === 'anthropic') {
+    // Effort is an output_config setting; do not turn adaptive thinking on or
+    // rewrite a caller's separate thinking configuration here.
+    const output =
+      result.output_config && typeof result.output_config === 'object' && !Array.isArray(result.output_config)
+        ? { ...(result.output_config as Record<string, unknown>) }
+        : {};
+    delete output.effort;
+    if (wire !== null) output.effort = wire;
+    if (Object.keys(output).length) result.output_config = output;
+    else delete result.output_config;
+    return;
+  }
+  if (format === 'google') {
+    const generation =
+      result.generationConfig && typeof result.generationConfig === 'object' && !Array.isArray(result.generationConfig)
+        ? { ...(result.generationConfig as Record<string, unknown>) }
+        : {};
+    const thinking =
+      generation.thinkingConfig && typeof generation.thinkingConfig === 'object' && !Array.isArray(generation.thinkingConfig)
+        ? { ...(generation.thinkingConfig as Record<string, unknown>) }
+        : {};
+    delete thinking.thinkingLevel;
+    if (wire !== null) {
+      // An explicit level and a token budget are competing controls. The
+      // selected wire level wins; null means omit the level and leave an
+      // independently supplied budget untouched.
+      delete thinking.thinkingBudget;
+      thinking.thinkingLevel = wire;
+    }
+    if (Object.keys(thinking).length) generation.thinkingConfig = thinking;
+    else delete generation.thinkingConfig;
     result.generationConfig = generation;
   }
 }
@@ -240,7 +300,7 @@ export function applyRequestOptions(
   compactionEffort?: CompactionEffort,
 ): Record<string, unknown> {
   const result = { ...payload };
-  const reserved = new Set(['model', 'messages', 'contents', 'system', 'systemInstruction', 'tools', 'stream']);
+  const reserved = new Set(['model', 'messages', 'input', 'instructions', 'contents', 'system', 'systemInstruction', 'tools', 'stream']);
   for (const [key, value] of Object.entries(model.extraBody || {})) {
     if (reserved.has(key)) throw new Error(`extraBody cannot override ${key}`);
     result[key] = value;
@@ -254,13 +314,22 @@ export function applyRequestOptions(
     result.generationConfig = generation;
   } else {
     result.stream = stream;
-    if (model.maxOutputTokens !== undefined) {
+    if (format === 'openai-responses') {
+      delete result.max_tokens;
+      delete result.max_completion_tokens;
+      delete result.reasoning_effort;
+      if (model.maxOutputTokens !== undefined) result.max_output_tokens = model.maxOutputTokens;
+    } else if (model.maxOutputTokens !== undefined) {
       if (format === 'openai' && result.max_completion_tokens !== undefined)
         result.max_completion_tokens = model.maxOutputTokens;
       else result.max_tokens = model.maxOutputTokens;
     }
-    if (compactionEffort === undefined && format === 'openai' && model.reasoningEffort !== undefined)
-      result.reasoning_effort = model.reasoningEffort;
+    if (compactionEffort === undefined && model.reasoningEffort !== undefined) {
+      if (format === 'openai') result.reasoning_effort = model.reasoningEffort;
+      else if (format === 'openai-responses') result.reasoning = {
+        ...((result.reasoning as Record<string, unknown>) || {}), effort: model.reasoningEffort,
+      };
+    }
     if (compactionEffort === undefined && format === 'anthropic' && model.thinkingBudget !== undefined) {
       if (model.thinkingBudget === 0) result.thinking = { type: 'disabled' };
       else {
@@ -273,6 +342,9 @@ export function applyRequestOptions(
     }
   }
   if (compactionEffort !== undefined) applyCompactionEffort(result, model, format, compactionEffort);
+  // YAML selections already resolved a provider's exact wire value. It takes
+  // precedence over legacy UI selectors and extraBody, including explicit omission.
+  applyExplicitReasoningWire(result, model, format);
   return result;
 }
 

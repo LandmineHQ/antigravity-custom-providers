@@ -1,3 +1,4 @@
+import * as nativeModelRedirects from '../nativeModelRedirects';
 import * as googlePoolFailover from '../proxy/googlePoolFailover';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import * as http from 'node:http';
@@ -32,7 +33,8 @@ const dependencies: Record<string, unknown> = {
     './proxy/nativeSubagentResponse': {},
   './proxy/customRequest': { stopCustomRequests: vi.fn() },
   './proxy/subagentRouting': { subagentRouting: { clear: vi.fn() } },
-  './modelStore': {},
+  './nativeModelRedirects': nativeModelRedirects,
+    './modelStore': {},
   './cryptoStore': {},
   './proxy/loopbackSecurity': loopbackSecurity,
   './proxy/listen': listener,

@@ -3,12 +3,17 @@ import { readFileSync, mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { createModelManager } from '../modelManagement';
 import { createModelActions } from '../modelActions';
+import { createProviderManagement } from '../providerManagement';
+import { closeProviderRuntimes } from '../providerRuntime';
+import { connectNativeSelectionRelay, getProviderNativeSelectionHost } from '../providerNativeSelection';
+import * as crypto from 'node:crypto';
 import * as path from 'node:path';
 import { runInNewContext } from 'node:vm';
 import ts from 'typescript';
 
 const fixtureHomes: string[] = [];
 afterEach(() => {
+  closeProviderRuntimes();
   for (const home of fixtureHomes.splice(0)) rmSync(home, { recursive: true, force: true });
 });
 
@@ -99,6 +104,9 @@ function createFixture(customOnly = false) {
     'node:path': path,
     './modelManagement': { createModelManager },
     './modelActions': { createModelActions },
+    './providerManagement': { createProviderManagement },
+    './providerNativeSelection': { connectNativeSelectionRelay, getProviderNativeSelectionHost },
+    'node:crypto': crypto,
     child_process: {},
     'electron-updater': { autoUpdater: {} },
     'electron-log/main': {},
@@ -121,7 +129,7 @@ function createFixture(customOnly = false) {
     const ipc = loadModule('ipcHandlers', { ...dependencies, './updater': updater, './customIpc': customIpc });
     ipc.registerIpcHandlers({});
   }
-  const globals = { window: { addEventListener: vi.fn() } };
+  const globals = { window: { addEventListener: vi.fn() }, document: { readyState: 'loading' } };
   const customPreload = loadModule('customPreload', dependencies, globals);
   const contextUsagePreload = loadModule('contextUsagePreload', dependencies, globals);
   if (!customOnly) loadModule('preload', { ...dependencies, './customPreload': customPreload, './contextUsagePreload': contextUsagePreload }, globals);
@@ -251,7 +259,12 @@ describe('standalone custom model addon', () => {
   it('registers only addon storage channels and exposes no replacement renderer APIs', () => {
     const fixture = createFixture(true);
     expect([...fixture.handlers.keys()]).toEqual([
+      ...['get', 'initialize', 'save', 'delete', 'set-default', 'set-rule', 'delete-rule',
+        'preview-migration', 'confirm-migration', 'discover', 'export', 'preview-import', 'confirm-import',
+        'refresh', 'session-get', 'session-select', 'session-update', 'session-clear'].map((action) => `storage:providers-${action}`),
       'storage:get-custom-models',
+      'storage:get-native-redirects',
+      'storage:save-native-redirects',
       'storage:save-custom-model',
       'storage:delete-custom-model',
       'storage:test-model-connection',
@@ -262,11 +275,6 @@ describe('standalone custom model addon', () => {
       'storage:discover-local',
       'storage:export-custom-models',
       'storage:import-custom-models',
-      'storage:get-gateway',
-      'storage:save-gateway',
-      'storage:test-gateway',
-      'storage:import-gateway-models',
-      'storage:open-gateway-dashboard',
       'storage:google-login',
       'storage:google-login-cancel',
       'storage:google-test-account',

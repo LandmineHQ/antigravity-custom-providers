@@ -6,12 +6,12 @@ const electron_1 = require("electron");
 const customIpc_1 = require("./customIpc");
 const proxy_1 = require("./proxy");
 let installed = false;
-function install(getLanguageServerPort) {
+function install(getLanguageServerPort, getNativeWindows) {
     if (installed)
         return;
     installed = true;
     (0, proxy_1.setLanguageServerPortResolver)(getLanguageServerPort);
-    (0, customIpc_1.registerCustomModelHandlers)();
+    (0, customIpc_1.registerCustomModelHandlers)(getNativeWindows);
     // Registered before the vendor's ready callback, without replacing its startup,
     // updater, WSL integration, certificate policy, or window configuration.
     void electron_1.app.whenReady().then(() => {
@@ -30,6 +30,9 @@ function install(getLanguageServerPort) {
                 callback({ cancel: true });
             }
             else if (/(?:\/|\.)LanguageServerService\/GetAvailableModels$/.test(url.pathname)) {
+                // Preserve native CSRF/authentication, framing and groupedModels in YAML mode.
+                if ((0, proxy_1.isProviderConfigurationActive)())
+                    return callback({});
                 callback({
                     redirectURL: `http://127.0.0.1:${proxyPort}/GetAvailableModels?ls=${encodeURIComponent(details.url)}`,
                 });

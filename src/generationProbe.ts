@@ -37,7 +37,6 @@ export async function runGenerationProbe(input: CustomModel) {
     ...input,
     enabled: true,
     maxRetries: 0,
-    fallbackModels: [],
     timeout: 30000,
     retryBudgetMs: 30000,
     maxOutputTokens: GENERATION_PROBE_OUTPUT_TOKENS,

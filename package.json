@@ -23,10 +23,6 @@
     "format": "npx prettier --write \"src/**/*.ts\"",
     "format:check": "npx prettier --check \"src/**/*.ts\"",
     "clean": "npx tsc --build --clean",
-    "gateway:install": "npm --prefix gateway ci --ignore-scripts",
-    "gateway:build": "npm --prefix gateway run build",
-    "gateway:test": "npm --prefix gateway test",
-    "gateway": "node scripts/gateway.mjs",
     "doctor": "node scripts/doctor.mjs",
     "doctor:repair": "node scripts/deploy.mjs",
     "mac:clone": "node scripts/macos-clone.mjs",
@@ -52,7 +48,8 @@
     "chrome-devtools-mcp": "^1.12.0",
     "electron-log": "^5.4.3",
     "electron-updater": "^6.8.11",
-    "shell-env": "^4.0.3"
+    "shell-env": "^4.0.3",
+    "yaml": "^2.9.1"
   },
   "devDependencies": {
     "@electron/asar": "4.3.0",

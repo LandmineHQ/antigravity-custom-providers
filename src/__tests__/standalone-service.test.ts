@@ -5,12 +5,13 @@ import os from 'node:os';
 import path from 'node:path';
 import http from 'node:http';
 import type { AddressInfo } from 'node:net';
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { fileURLToPath } from 'node:url';
 import { JSDOM } from 'jsdom';
 import { serviceCommand } from '../../scripts/desktop-service.mjs';
+import { serializeProviderConfig, type ProviderConfig } from '../providerConfig';
 
 vi.setConfig({ hookTimeout: 20000, testTimeout: 20000 });
 const directories: string[] = [];
@@ -41,6 +42,43 @@ function request(port: number, url: string, options: { method?: string; body?: s
     req.end(options.body);
   });
 }
+
+type ProviderChange = { revision: string; status: 'current' | 'stale' };
+async function providerEvents(endpoint: string, token: string) {
+  const abort = new AbortController();
+  const response = await fetch(`${endpoint}/_addon/events`, { headers: {
+    Authorization: `Bearer ${token}`, Accept: 'text/event-stream', Origin: endpoint,
+  }, signal: abort.signal });
+  if (response.status !== 200) {
+    const body = await response.text();
+    throw new Error(`Event stream returned ${response.status}: ${body}`);
+  }
+  expect(response.headers.get('content-type')).toContain('text/event-stream');
+  expect(response.headers.get('cache-control')).toContain('no-store');
+  const reader = response.body!.getReader(), decoder = new TextDecoder();
+  const events: { name: string; data: ProviderChange }[] = [];
+  let error: unknown, ended = false;
+  const finished = (async () => {
+    let buffer = '';
+    try {
+      for (;;) {
+        const part = await reader.read();
+        if (part.done) break;
+        buffer += decoder.decode(part.value, { stream: true });
+        let boundary: number;
+        while ((boundary = buffer.indexOf('\n\n')) >= 0) {
+          const frame = buffer.slice(0, boundary); buffer = buffer.slice(boundary + 2);
+          const name = /^event: (.+)$/m.exec(frame)?.[1], data = /^data: (.+)$/m.exec(frame)?.[1];
+          if (name && data) events.push({ name, data: JSON.parse(data) });
+        }
+      }
+    } catch (failure) { if (!abort.signal.aborted) error = failure; }
+    finally { ended = true; reader.releaseLock(); }
+  })();
+  return { events, abort, finished, get error() { return error; }, get ended() { return ended; },
+    async close() { abort.abort(); await finished; } };
+}
+
 
 describe('owned Node proxy and management HTTP', () => {
   let options: { command: string; port: number; dataDirectory: string; open: boolean };
@@ -114,15 +152,16 @@ describe('owned Node proxy and management HTTP', () => {
     try {
       dom.window.eval(script.text);
       dom.window.dispatchEvent(new dom.window.Event('DOMContentLoaded'));
-      await vi.waitFor(() => expect(dom.window.document.querySelector('#agy-custom-models-section')).not.toBeNull());
+      await vi.waitFor(() => expect(dom.window.document.querySelector('#agy-provider-manager-host')).not.toBeNull());
       await vi.waitFor(() => expect(observed).toContain('/_addon/rpc'));
       expect(dom.window.location.hash).toBe('');
       expect(dom.window.sessionStorage.getItem('antigravity-addon-token')).toBe(token);
-      expect(dom.window.document.body.textContent).toContain('Add model');
-      const add = Array.from(dom.window.document.querySelectorAll('button')).find(button => button.textContent === 'Add model')!;
-      add.click();
-      await vi.waitFor(() => expect(dom.window.document.querySelector('#agy-modal-overlay')).not.toBeNull());
-      expect(dom.window.document.body.textContent).toContain('Provider');
+      await vi.waitFor(() => expect(dom.window.document.body.textContent).toContain('生成旧配置迁移预览'));
+      const preview = Array.from(dom.window.document.querySelectorAll('button')).find(button => button.textContent === '生成旧配置迁移预览')!;
+      preview.click();
+      await vi.waitFor(() => expect(dom.window.document.querySelector('.pm-preview')).not.toBeNull());
+      expect(dom.window.document.querySelector('#agy-modal-overlay')).toBeNull();
+      expect(fs.existsSync(path.join(options.dataDirectory, 'providers.yaml'))).toBe(false);
     } finally {
       dom.window.dispatchEvent(new dom.window.Event('pagehide'));
       dom.window.close();
@@ -169,7 +208,7 @@ describe('owned Node proxy and management HTTP', () => {
       dom.window.dispatchEvent(new dom.window.Event('DOMContentLoaded'));
       expect(dom.window.location.hash).toBe('');
       await vi.waitFor(() => expect(dom.window.sessionStorage.getItem('antigravity-addon-token')).toBe(token));
-      await vi.waitFor(() => expect(dom.window.document.body.textContent).toContain('Add model'));
+      await vi.waitFor(() => expect(dom.window.document.body.textContent).toContain('生成旧配置迁移预览'));
       expect(observed.indexOf('/_addon/redeem')).toBe(0);
       expect(observed).toContain('/_addon/rpc');
     } finally {
@@ -365,10 +404,231 @@ describe('owned Node proxy and management HTTP', () => {
       expect(await rpc('storage:get-custom-models')).toHaveLength(1);
     } finally { partial.destroy(); }
   });
+  it('authenticates event fetches, rejects URL tokens and foreign origins, and refuses incomplete GET bodies', async () => {
+    const headers = { Authorization: `Bearer ${token}`, Accept: 'text/event-stream', Origin: endpoint };
+    for (const authorization of [undefined, 'Bearer invalid']) {
+      const response = await fetch(`${endpoint}/_addon/events`, { headers: {
+        Accept: 'text/event-stream', ...(authorization ? { Authorization: authorization } : {}),
+      } });
+      expect(response.status).toBe(401); expect(await response.text()).not.toContain(token);
+    }
+    for (const origin of ['https://attacker.test', 'null']) {
+      const response = await fetch(`${endpoint}/_addon/events`, { headers: { ...headers, Origin: origin } });
+      expect(response.status).toBe(403); expect(await response.text()).not.toContain(token);
+    }
+    for (const supplied of [{ Accept: 'text/event-stream' }, headers]) {
+      const response = await fetch(`${endpoint}/_addon/events?token=${token}`, { headers: supplied });
+      expect(response.status).toBe(supplied === headers ? 404 : 401);
+      expect(await response.text()).not.toContain(token);
+    }
+    const wrongAccept = await fetch(`${endpoint}/_addon/events`, { headers: { ...headers, Accept: 'application/json' } });
+    expect(wrongAccept.status).toBe(406); await wrongAccept.body?.cancel();
+    const incomplete = await request(options.port, '/_addon/events', { headers: {
+      ...headers, 'Content-Length': '50000',
+    }, body: 'x' });
+    expect(incomplete.status).toBe(400); expect(incomplete.headers.connection).toBe('close');
+    expect((await serviceCommand({ ...options, command: 'status' })).status).toBe('running');
+  });
+  const providerId = '10000000-0000-4000-8000-000000000001';
+  const secondProviderId = '10000000-0000-4000-8000-000000000002';
+  const providerFixture = (displayName = 'Watched provider'): ProviderConfig => ({
+    schemaVersion: 1, providers: { watched: { recordId: providerId, displayName,
+      baseURL: `http://127.0.0.1:${upstreamPort}/v1`, api: 'openai-completions',
+      models: [{ recordId: '20000000-0000-4000-8000-000000000001', id: 'watched-model', reasoningEfforts: false }],
+    } }, routing: { defaultTarget: 'origin', rules: [] },
+  });
+  const writeProviders = (config: ProviderConfig) => {
+    const yaml = serializeProviderConfig(config);
+    fs.writeFileSync(path.join(options.dataDirectory, 'providers.yaml'), yaml, 'utf8');
+    return createHash('sha256').update(yaml).digest('hex');
+  };
+  it('notifies two Bearer fetch readers on valid, stale and recovered YAML while retaining the last valid config', async () => {
+    const clients = await Promise.all([providerEvents(endpoint, token), providerEvents(endpoint, token)]);
+    const hasChange = (change: ProviderChange) => {
+      for (const client of clients) expect(client.events).toContainEqual({ name: 'storage:providers-changed', data: change });
+    };
+    try {
+      writeProviders(providerFixture());
+      const initial = await rpc('storage:providers-get');
+      expect(initial.status).toBe('current');
+      await vi.waitFor(() => hasChange({ revision: initial.revision, status: 'current' }), { timeout: 5000 });
+      const updated = providerFixture('Externally updated provider');
+      const revision = writeProviders(updated);
+      // No RPC reload until the watcher has delivered to both live HTTP connections.
+      await vi.waitFor(() => hasChange({ revision, status: 'current' }), { timeout: 5000 });
+      const valid = await rpc('storage:providers-get');
+      expect(valid.config.providers.watched.displayName).toBe('Externally updated provider');
+      expect(valid.revision).toBe(revision);
+      fs.writeFileSync(path.join(options.dataDirectory, 'providers.yaml'), 'secret: [SSE-PRIVATE-SOURCE\n  broken:', 'utf8');
+      await vi.waitFor(() => hasChange({ revision, status: 'stale' }), { timeout: 5000 });
+      const stale = await rpc('storage:providers-get');
+      expect(stale.status).toBe('stale'); expect(stale.revision).toBe(revision); expect(stale.config).toEqual(valid.config);
+      expect(stale.error).not.toContain('SSE-PRIVATE-SOURCE');
+      const beforeRecovery = clients.map(client => client.events.length);
+      expect(writeProviders(updated)).toBe(revision);
+      await vi.waitFor(() => clients.forEach((client, index) =>
+        expect(client.events.slice(beforeRecovery[index])).toContainEqual({
+          name: 'storage:providers-changed', data: { revision, status: 'current' },
+        })), { timeout: 5000 });
+      expect(await rpc('storage:providers-get')).toMatchObject({ status: 'current', revision, config: valid.config });
+      for (const client of clients) {
+        expect(client.error).toBeUndefined();
+        for (const event of client.events) {
+          expect(event.name).toBe('storage:providers-changed');
+          expect(Object.keys(event.data).sort()).toEqual(['revision', 'status']);
+          expect(event.data.revision).toMatch(/^[a-f0-9]{64}$/);
+          expect(['current', 'stale']).toContain(event.data.status);
+          expect(JSON.stringify(event)).not.toMatch(/SSE-PRIVATE-SOURCE|baseURL|apiKey|watched-model/);
+          expect(JSON.stringify(event)).not.toContain(token);
+        }
+      }
+    } finally { await Promise.all(clients.map(client => client.close())); }
+  });
+  it('releases disconnected event clients so the bounded connection slots can be reused', async () => {
+    const clients: Awaited<ReturnType<typeof providerEvents>>[] = [];
+    try {
+      for (let index = 0; index < 8; index++) clients.push(await providerEvents(endpoint, token));
+      const full = await fetch(`${endpoint}/_addon/events`, { headers: { Authorization: `Bearer ${token}`, Accept: 'text/event-stream' } });
+      expect(full.status).toBe(429); await full.body?.cancel();
+      await clients[0].close(); expect(clients[0].ended).toBe(true);
+      await vi.waitFor(async () => { clients.push(await providerEvents(endpoint, token)); }, { timeout: 5000 });
+      const revision = writeProviders(providerFixture('After client disconnect'));
+      await vi.waitFor(() => {
+        for (const client of clients.slice(1)) expect(client.events).toContainEqual({ name: 'storage:providers-changed', data: { revision, status: 'current' } });
+      }, { timeout: 5000 });
+      expect(clients[0].events).toEqual([]);
+    } finally { await Promise.all(clients.map(client => client.close())); }
+  });
+  const browserClient = async (settings = true, sessionToken = token) => {
+    const html = await request(options.port, '/_addon/'), script = await request(options.port, '/_addon/app.js');
+    const dom = new JSDOM(settings ? html.text : '<p id="connection-status"></p>', {
+      url: `${endpoint}/_addon/#token=${sessionToken}`, runScripts: 'outside-only',
+    });
+    const calls: { route: string; channel?: string; signal?: AbortSignal | null; status?: number; error?: string }[] = [];
+    Object.assign(dom.window, { TextDecoder, TextEncoder, ReadableStream, AbortController, AbortSignal });
+    dom.window.fetch = async (input: string, init?: RequestInit) => {
+      const call = { route: String(input), channel: init?.body ? JSON.parse(String(init.body)).channel : undefined,
+        signal: init?.signal, status: undefined as number | undefined, error: undefined as string | undefined };
+      calls.push(call);
+      try {
+        const headers = new Headers(init?.headers); headers.set('Origin', endpoint);
+        const response = await fetch(new URL(String(input), endpoint), { ...init, headers });
+        call.status = response.status; return response;
+      } catch (failure) { call.error = String(failure); throw failure; }
+    };
+    const bridge = dom.window.eval(`${script.text}\nbridge;`);
+    const on = vi.spyOn(bridge, 'on'), removeListener = vi.spyOn(bridge, 'removeListener');
+    dom.window.dispatchEvent(new dom.window.Event('DOMContentLoaded'));
+    if (!settings) {
+      await vi.waitFor(() => expect(on).toHaveBeenCalledWith('storage:providers-changed', expect.any(Function)));
+      for (const [channel, listener] of on.mock.calls) bridge.removeListener(channel, listener);
+      calls.splice(0);
+    }
+    const field = (name: string) => dom.window.document.querySelector(`[data-field="${name}"]`) as HTMLInputElement;
+    const set = (name: string, value: string) => {
+      const control = field(name); expect(control).not.toBeNull(); control.value = value;
+      control.dispatchEvent(new dom.window.Event('input', { bubbles: true }));
+    };
+    return { dom, bridge, on, removeListener, calls, field, set,
+      events: () => calls.filter(call => call.route === '/_addon/events'),
+      reads: () => calls.filter(call => call.channel === 'storage:providers-get').length,
+      close() { dom.window.dispatchEvent(new dom.window.Event('pagehide')); on.mockRestore(); removeListener.mockRestore(); dom.window.close(); },
+    };
+  };
+  it('reloads two real JSDOM managers through the event bridge without dropping dirty or private drafts', async () => {
+    const clients: Awaited<ReturnType<typeof browserClient>>[] = [];
+    writeProviders(providerFixture('Before browser change'));
+    try {
+      clients.push(await browserClient(), await browserClient());
+      await vi.waitFor(() => {
+        for (const client of clients) {
+          expect(client.field('provider-display-name')?.value).toBe('Before browser change');
+          expect(client.events().map(({ status, error }) => ({ status, error }))).toEqual([{ status: 200, error: undefined }]);
+          expect(client.on).toHaveBeenCalledWith('storage:providers-changed', expect.any(Function));
+        }
+      }, { timeout: 5000 });
+      const hosts = clients.map(client => client.dom.window.document.querySelector('#agy-provider-manager-host'));
+      clients[0].set('provider-display-name', 'Unsaved browser name');
+      clients[0].set('provider-api-key', 'unsaved-private-key');
+      const reads = clients.map(client => client.reads());
+      const updated = providerFixture('Saved by another client');
+      updated.providers.secondary = { recordId: secondProviderId, displayName: 'External second provider',
+        baseURL: `http://127.0.0.1:${upstreamPort}/v1`, api: 'openai-completions', models: [] };
+      writeProviders(updated);
+      await vi.waitFor(() => {
+        clients.forEach((client, index) => {
+          expect(client.reads()).toBeGreaterThan(reads[index]);
+          expect(client.dom.window.document.querySelector(`[data-action="switch-provider-${secondProviderId}"]`)).not.toBeNull();
+          expect(client.dom.window.document.querySelector('#agy-provider-manager-host')).toBe(hosts[index]);
+        });
+        expect(clients[1].field('provider-display-name').value).toBe('Saved by another client');
+      }, { timeout: 5000 });
+      expect(clients[0].field('provider-display-name').value).toBe('Unsaved browser name');
+      expect(clients[0].field('provider-api-key').value).toBe('unsaved-private-key');
+      expect(clients[0].dom.window.document.querySelector('[data-draft-status]')?.textContent).toContain('未保存');
+      expect(fs.readFileSync(path.join(options.dataDirectory, 'providers.yaml'), 'utf8')).not.toContain('Unsaved browser name');
+      expect(fs.existsSync(path.join(options.dataDirectory, 'provider_credentials.json'))).toBe(false);
+      for (const client of clients) {
+        const subscribed = client.on.mock.calls.find(([channel]) => channel === 'storage:providers-changed')![1];
+        client.dom.window.dispatchEvent(new client.dom.window.Event('pagehide'));
+        expect(client.removeListener).toHaveBeenCalledWith('storage:providers-changed', subscribed);
+        expect(client.events()[0].signal?.aborted).toBe(true);
+      }
+      const afterClose = clients.map(client => client.reads());
+      writeProviders(providerFixture('After pagehide'));
+      await new Promise(resolve => setTimeout(resolve, 400));
+      clients.forEach((client, index) => {
+        expect(client.reads()).toBe(afterClose[index]); expect(client.events()).toHaveLength(1);
+      });
+    } finally { clients.forEach(client => client.close()); }
+  });
+  it('gates browser streams on the supported listeners, backs off real HTTP rejections and aborts on remove/pagehide', async () => {
+    const client = await browserClient(false);
+    client.dom.window.sessionStorage.setItem('antigravity-addon-token', 'invalid');
+    const retry = vi.spyOn(client.dom.window, 'setTimeout');
+    const listener = vi.fn(), second = vi.fn();
+    try {
+      expect(client.bridge.on('unsupported:event', listener)).toBe(client.bridge);
+      await Promise.resolve(); expect(client.events()).toEqual([]);
+      expect(client.bridge.on('storage:providers-changed', listener)).toBe(client.bridge);
+      await vi.waitFor(() => expect(client.events().filter(call => call.status === 401)).toHaveLength(3), { timeout: 3000 });
+      expect(retry.mock.calls.filter(([, delay]) => [250, 500, 1000].includes(Number(delay))).map(([, delay]) => delay))
+        .toEqual([250, 500, 1000]);
+      expect(client.bridge.removeListener('storage:providers-changed', listener)).toBe(client.bridge);
+      const rejected = client.events().length;
+      await new Promise(resolve => setTimeout(resolve, 1100)); expect(client.events()).toHaveLength(rejected);
+      client.dom.window.sessionStorage.setItem('antigravity-addon-token', token);
+      client.bridge.on('storage:providers-changed', listener); client.bridge.on('storage:providers-changed', second);
+      await vi.waitFor(() => expect(client.events().at(-1)?.status).toBe(200), { timeout: 5000 });
+      const stream = client.events().at(-1)!;
+      client.bridge.removeListener('storage:providers-changed', listener);
+      expect(stream.signal?.aborted).toBe(false);
+      const revision = writeProviders(providerFixture('Listener remained subscribed'));
+      await vi.waitFor(() => expect(second).toHaveBeenCalledWith(expect.objectContaining({ type: 'storage:providers-changed' }),
+        { revision, status: 'current' }), { timeout: 5000 });
+      expect(listener).not.toHaveBeenCalled();
+      client.bridge.removeListener('storage:providers-changed', second);
+      expect(stream.signal?.aborted).toBe(true);
+      client.bridge.on('storage:providers-changed', listener);
+      await vi.waitFor(() => expect(client.events().at(-1)?.status).toBe(200), { timeout: 5000 });
+      const last = client.events().at(-1)!; expect(last).not.toBe(stream);
+      client.dom.window.dispatchEvent(new client.dom.window.Event('pagehide'));
+      expect(last.signal?.aborted).toBe(true);
+      const ended = client.events().length;
+      await new Promise(resolve => setTimeout(resolve, 400)); expect(client.events()).toHaveLength(ended);
+    } finally { retry.mockRestore(); client.close(); }
+  });
   it('stops only its own service and removes its state', async () => {
-    expect((await serviceCommand({ ...options, command: 'stop' })).status).toBe('stopped');
-    expect((await serviceCommand({ ...options, command: 'status' })).status).toBe('stopped');
-    expect(fs.existsSync(path.join(options.dataDirectory, '.ide-proxy/state.json'))).toBe(false);
-    expect((await request(upstreamPort, '/v1/models')).status).toBe(200);
+    const clients = await Promise.all([providerEvents(endpoint, token), providerEvents(endpoint, token)]);
+    try {
+      expect((await serviceCommand({ ...options, command: 'stop' })).status).toBe('stopped');
+      await vi.waitFor(() => clients.forEach(client => {
+        expect(client.ended).toBe(true); expect(client.error).toBeUndefined();
+      }), { timeout: 5000 });
+      await Promise.all(clients.map(client => client.finished));
+      expect((await serviceCommand({ ...options, command: 'status' })).status).toBe('stopped');
+      expect(fs.existsSync(path.join(options.dataDirectory, '.ide-proxy/state.json'))).toBe(false);
+      expect((await request(upstreamPort, '/v1/models')).status).toBe(200);
+    } finally { await Promise.all(clients.map(client => client.close())); }
   });
 });

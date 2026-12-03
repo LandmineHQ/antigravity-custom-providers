@@ -2,7 +2,7 @@ import { afterAll, afterEach, describe, expect, it, vi } from 'vitest';
 import * as http from 'node:http';
 import { randomUUID } from 'node:crypto';
 import type { CustomModel } from '../proxy';
-import { buildFallbackChain, getProxyMetrics, runCustomModelRequest, stopCustomRequests } from '../proxy/customRequest';
+import { getProxyMetrics, runCustomModelRequest, stopCustomRequests } from '../proxy/customRequest';
 import { stopCleanupInterval } from '../proxy/shared';
 import { CircuitBreaker } from '../proxy/circuitBreaker';
 import { applyRequestOptions, parseRetryAfter, trimContext } from '../proxy/requestOptions';
@@ -935,26 +935,32 @@ describe('real upstream HTTP routing', () => {
     expect(JSON.stringify(getProxyMetrics())).not.toContain('secret-test-token');
   });
 
-  it('follows configured fallback order, skipping disabled models and duplicates', async () => {
+  it('does not switch models through configured fallback order', async () => {
     const calls: string[] = [];
+    let fallbackCalls = 0;
     const upstream = await serve((req, res) => {
       calls.push(req.url!);
-      if (req.url!.includes('/good')) success(res, 'fallback');
-      else {
-        res.writeHead(502);
-        res.end();
-      }
+      res.writeHead(502);
+      res.end();
     });
     const disabled = model(`${upstream}/disabled`, { enabled: false });
     const backup = model(`${upstream}/good`);
-    const primary = model(`${upstream}/bad`, { fallbackModels: ['missing', disabled.name, backup.name, backup.name] });
-    const url = await proxy([primary, disabled, backup]);
-    expect(await (await fetch(url)).text()).toContain('fallback');
-    expect(calls).toEqual(['/bad/chat/completions', '/good/chat/completions']);
-    expect(buildFallbackChain(primary, [primary, disabled, backup])).toEqual([primary, backup]);
+    const fallback = await serve((_req, res) => {
+      fallbackCalls++;
+      success(res, 'fallback');
+    });
+    const configuredFallback = model(fallback);
+    const primary = model(`${upstream}/bad`, {
+      fallbackModels: ['missing', disabled.name, backup.name, configuredFallback.name, configuredFallback.name],
+    });
+    const response = await fetch(await proxy([primary, disabled, backup, configuredFallback]));
+    expect(response.status).toBe(502);
+    expect(await response.text()).toContain('Upstream returned HTTP 502');
+    expect(calls).toEqual(['/bad/chat/completions']);
+    expect(fallbackCalls).toBe(0);
   });
 
-  it('does not attribute usage from a failed stream to the fallback provider', async () => {
+  it('keeps usage from a failed selected-model stream on that model diagnostic', async () => {
     clearDiagnostics();
     const empty = await serve((_req, res) => {
       res.setHeader('Content-Type', 'text/event-stream');
@@ -965,7 +971,9 @@ describe('real upstream HTTP routing', () => {
       sse(res, { type: 'message_stop' });
       res.end();
     });
+    let fallbackCalls = 0;
     const ready = await serve((_req, res) => {
+      fallbackCalls++;
       res.setHeader('Content-Type', 'text/event-stream');
       sse(res, {
         choices: [{ delta: { content: 'fallback reply' }, finish_reason: 'stop' }],
@@ -975,16 +983,18 @@ describe('real upstream HTTP routing', () => {
     });
     const backup = model(ready);
     const primary = model(empty, { provider: 'anthropic', fallbackModels: [backup.name] });
-    expect(await (await fetch(await proxy([primary, backup], true))).text()).toContain('fallback reply');
+    const response = await fetch(await proxy([primary, backup], true));
+    expect(response.status).toBe(502);
+    expect(await response.text()).not.toContain('fallback reply');
+    expect(fallbackCalls).toBe(0);
     const record = getDiagnostics().requests[0];
     expect(record).toMatchObject({
-      model: backup.name,
-      provider: 'openai',
-      outcome: 'succeeded',
-      inputTokens: 12,
-      outputTokens: 2,
+      model: primary.name,
+      provider: 'anthropic',
+      outcome: 'failed',
+      inputTokens: 160,
+      cachedTokens: 60,
     });
-    expect(record).not.toHaveProperty('cachedTokens');
   });
 
   it('does not retry invalid caller requests or run a fallback for HTTP 400', async () => {
@@ -1000,14 +1010,18 @@ describe('real upstream HTTP routing', () => {
     expect(attempts).toBe(1);
   });
 
-  it('opens the primary circuit and skips it on the next request', async () => {
+  it('opens the selected model circuit and skips it on the next request without switching models', async () => {
     let primaryCalls = 0;
+    let backupCalls = 0;
     const upstream = await serve((req, res) => {
       if (req.url!.includes('/bad')) {
         primaryCalls++;
         res.writeHead(503);
         res.end();
-      } else success(res);
+      } else {
+        backupCalls++;
+        success(res);
+      }
     });
     const backup = model(`${upstream}/good`);
     const primary = model(`${upstream}/bad`, {
@@ -1015,9 +1029,10 @@ describe('real upstream HTTP routing', () => {
       fallbackModels: [backup.name],
     });
     const url = await proxy([primary, backup]);
-    expect((await fetch(url)).status).toBe(200);
-    expect((await fetch(url)).status).toBe(200);
+    expect((await fetch(url)).status).toBe(503);
+    expect((await fetch(url)).status).toBe(503);
     expect(primaryCalls).toBe(1);
+    expect(backupCalls).toBe(0);
   });
 
   it('handles idle timeout and socket error through a single retry owner', async () => {
@@ -1067,19 +1082,27 @@ describe('real upstream HTTP routing', () => {
     expect(attempts).toBe(1);
   });
 
-  it('falls back from a stream that ends empty before emitting headers', async () => {
-    const upstream = await serve((req, res) => {
-      if (req.url!.includes('/empty')) {
-        res.setHeader('Content-Type', 'text/event-stream');
-        sse(res, '[DONE]');
-        res.end();
-      } else success(res, 'recovered');
+  it('fails an empty stream without switching models before emitting headers', async () => {
+    let primaryCalls = 0;
+    let fallbackCalls = 0;
+    const upstream = await serve((_req, res) => {
+      primaryCalls++;
+      res.setHeader('Content-Type', 'text/event-stream');
+      sse(res, '[DONE]');
+      res.end();
     });
-    const backup = model(`${upstream}/good`);
-    const url = await proxy([model(`${upstream}/empty`, { fallbackModels: [backup.name] }), backup], true);
-    const response = await fetch(url);
-    expect(response.headers.get('content-type')).toBe('text/event-stream');
-    expect(await response.text()).toContain('recovered');
+    const fallback = model(
+      await serve((_req, res) => {
+        fallbackCalls++;
+        success(res, 'recovered');
+      }),
+    );
+    const primary = model(upstream, { fallbackModels: [fallback.name] });
+    const response = await fetch(await proxy([primary, fallback], true));
+    expect(response.status).toBe(502);
+    expect(await response.text()).toContain('empty stream');
+    expect(primaryCalls).toBe(1);
+    expect(fallbackCalls).toBe(0);
   });
 
   it('does not turn incomplete tool JSON into an empty executable tool call', async () => {
@@ -1451,20 +1474,13 @@ describe('real upstream HTTP routing', () => {
     expect(JSON.stringify(getGooglePoolStatus())).not.toContain('sensitive');
   });
 
-  it('does not bypass an upstream account cooldown by switching to a local effort alias', async () => {
+  it('does not switch Google Cloud Code model aliases after a selected-model quota failure', async () => {
     const requested: string[] = [];
     const upstream = await serve(async (req, res) => {
       const payload = await body(req);
       requested.push(payload.model);
-      if (payload.model === 'gemini-pro') {
-        res.writeHead(429);
-        res.end('{}');
-      } else
-        res.end(
-          JSON.stringify({
-            response: { candidates: [{ content: { role: 'model', parts: [{ text: 'flash reply' }] } }] },
-          }),
-        );
+      res.writeHead(429);
+      res.end('{}');
     });
     const account = { id: 'effort-alias-account', accessToken: 'fixture' };
     const high = model(upstream, {
@@ -1483,8 +1499,9 @@ describe('real upstream HTTP routing', () => {
       googleAccounts: [account],
       fallbackModels: [high.name, flash.name],
     });
-    expect(await (await fetch(await proxy([low, high, flash]))).text()).toContain('flash reply');
-    expect(requested).toEqual(['gemini-pro', 'gemini-flash']);
+    const response = await fetch(await proxy([low, high, flash]));
+    expect(response.status).toBe(429);
+    expect(requested).toEqual(['gemini-pro']);
   });
 
   it('does not rotate Google accounts for an explicit generation test', async () => {
@@ -1543,6 +1560,211 @@ describe('real upstream HTTP routing', () => {
     expect(text).toContain('account-one');
     expect(text).toContain('event: error');
     expect(captured).toEqual(['Bearer one']);
+  });
+});
+
+describe('native Responses HTTP routing', () => {
+  it('routes JSON requests to /responses with wire effort, tool calls, auth, and envelope usage', async () => {
+    clearDiagnostics();
+    let capturedUrl = '';
+    let authorization = '';
+    let captured: Record<string, any> | undefined;
+    const upstream = await serve(async (req, res) => {
+      capturedUrl = req.url || '';
+      authorization = String(req.headers.authorization || '');
+      captured = await body(req);
+      res.setHeader('Content-Type', 'application/json');
+      res.end(
+        JSON.stringify({
+          id: 'resp-json',
+          model: 'gpt-responses',
+          status: 'completed',
+          output: [
+            { id: 'msg-json', type: 'message', role: 'assistant', content: [{ type: 'output_text', text: 'Native JSON.' }] },
+            {
+              id: 'fc-json',
+              type: 'function_call',
+              call_id: 'call-json',
+              name: 'lookup',
+              arguments: '{"path":"README.md"}',
+            },
+          ],
+          usage: {
+            input_tokens: 20,
+            output_tokens: 8,
+            total_tokens: 28,
+            input_tokens_details: { cached_tokens: 3 },
+            output_tokens_details: { reasoning_tokens: 2 },
+          },
+        }),
+      );
+    });
+    const configured = model(`${upstream}/v1/chat/completions`, {
+      provider: 'custom',
+      apiFormat: 'openai-responses',
+      apiKey: 'responses-test-key',
+      externalModelName: 'gpt-responses',
+      maxOutputTokens: 256,
+      reasoningEffort: 'high',
+      reasoningEffortWire: 'medium',
+      extraBody: { max_tokens: 999, reasoning_effort: 'high' },
+    });
+    const url = await serve((_req, res) =>
+      void runCustomModelRequest(
+        res,
+        configured,
+        {
+          contents: [{ role: 'user', parts: [{ text: 'Find the readme.' }] }],
+          tools: [
+            {
+              functionDeclarations: [
+                {
+                  name: 'lookup',
+                  description: 'Read a file.',
+                  parameters: { type: 'object', properties: { path: { type: 'string' } }, required: ['path'] },
+                },
+              ],
+            },
+          ],
+        },
+        false,
+        [configured],
+        false,
+      ),
+    );
+    const response = await fetch(url);
+    expect(response.status).toBe(200);
+    expect(capturedUrl).toBe('/v1/responses');
+    expect(authorization).toBe('Bearer responses-test-key');
+    expect(captured).toMatchObject({
+      model: 'gpt-responses',
+      max_output_tokens: 256,
+      reasoning: { effort: 'medium' },
+      input: [{ type: 'message', role: 'user', content: 'Find the readme.' }],
+      tools: [{ type: 'function', name: 'lookup' }],
+    });
+    expect(captured).not.toHaveProperty('messages');
+    expect(captured).not.toHaveProperty('max_tokens');
+    expect(captured).not.toHaveProperty('reasoning_effort');
+    const result = await response.json();
+    expect(result).toMatchObject({
+      usageMetadata: {
+        promptTokenCount: 20,
+        candidatesTokenCount: 8,
+        totalTokenCount: 28,
+        cachedContentTokenCount: 3,
+        thoughtsTokenCount: 2,
+      },
+      candidates: [
+        {
+          content: {
+            parts: [
+              { text: 'Native JSON.' },
+              { functionCall: { id: 'call-json', name: 'lookup', args: { path: 'README.md' } } },
+            ],
+          },
+        },
+      ],
+    });
+    expect(result.candidates[0]).not.toHaveProperty('usageMetadata');
+    expect(getDiagnostics().requests[0]).toMatchObject({
+      model: configured.name,
+      outcome: 'succeeded',
+      inputTokens: 20,
+      outputTokens: 8,
+      cachedTokens: 3,
+    });
+  });
+
+  it('translates named Responses SSE events, emits terminal usage at the envelope, and deduplicates snapshots', async () => {
+    const upstream = await serve((_req, res) => {
+      res.setHeader('Content-Type', 'text/event-stream');
+      const event = (name: string, data: unknown) => res.write(`event: ${name}\ndata: ${JSON.stringify(data)}\n\n`);
+      event('response.created', { response: { id: 'resp-stream', model: 'gpt-responses', status: 'in_progress' } });
+      event('response.output_text.delta', { output_index: 0, content_index: 0, delta: 'Native ', sequence_number: 1 });
+      event('response.output_text.delta', { output_index: 0, content_index: 0, delta: 'Responses', sequence_number: 2 });
+      event('response.output_item.done', {
+        output_index: 0,
+        item: {
+          id: 'msg-stream',
+          type: 'message',
+          content: [{ type: 'output_text', text: 'Native Responses' }],
+        },
+      });
+      event('response.completed', {
+        response: {
+          id: 'resp-stream',
+          model: 'gpt-responses',
+          status: 'completed',
+          output: [
+            {
+              id: 'msg-stream',
+              type: 'message',
+              content: [{ type: 'output_text', text: 'Native Responses' }],
+            },
+          ],
+          usage: { input_tokens: 7, output_tokens: 4, total_tokens: 11 },
+        },
+      });
+      res.end();
+    });
+    const configured = model(`${upstream}/v1`, { apiFormat: 'openai-responses', externalModelName: 'gpt-responses' });
+    const response = await fetch(await proxy([configured], true));
+    expect(response.status).toBe(200);
+    const payloads = (await response.text())
+      .split('\n')
+      .filter((line) => line.startsWith('data: '))
+      .map((line) => JSON.parse(line.slice(6)));
+    const rendered = payloads
+      .flatMap((payload) => payload.candidates || [])
+      .flatMap((candidate: { content?: { parts?: { text?: string; thought?: boolean }[] } }) =>
+        candidate.content?.parts || [],
+      )
+      .filter((part: { thought?: boolean }) => !part.thought)
+      .map((part: { text?: string }) => part.text || '')
+      .join('');
+    expect(rendered).toBe('Native Responses');
+    expect(payloads.at(-1)).toMatchObject({
+      usageMetadata: { promptTokenCount: 7, candidatesTokenCount: 4, totalTokenCount: 11 },
+      candidates: [{ finishReason: 'STOP' }],
+    });
+    expect(payloads.at(-1).candidates[0]).not.toHaveProperty('usageMetadata');
+    expect(getDiagnostics().requests[0]).toMatchObject({ inputTokens: 7, outputTokens: 4 });
+  });
+
+  it.each([false, true])('sanitizes failed Responses output without switching models (stream=%s)', async (stream) => {
+    let selectedCalls = 0;
+    let fallbackCalls = 0;
+    const upstream = await serve((_req, res) => {
+      selectedCalls++;
+      if (stream) {
+        res.setHeader('Content-Type', 'text/event-stream');
+        res.end(
+          `event: response.failed\ndata: ${JSON.stringify({ response: { status: 'failed', error: { message: 'private provider detail' } } })}\n\n`,
+        );
+      } else {
+        res.setHeader('Content-Type', 'application/json');
+        res.end(JSON.stringify({ status: 'failed', error: { message: 'private provider detail' } }));
+      }
+    });
+    const fallback = model(
+      await serve((_req, res) => {
+        fallbackCalls++;
+        success(res, 'should not be used');
+      }),
+    );
+    const selected = model(upstream, {
+      apiFormat: 'openai-responses',
+      fallbackModels: [fallback.name],
+      maxRetries: 0,
+    });
+    const response = await fetch(await proxy([selected, fallback], stream));
+    expect(response.status).toBe(502);
+    const text = await response.text();
+    expect(text).not.toContain('private provider detail');
+    expect(text).not.toContain('should not be used');
+    expect(selectedCalls).toBe(1);
+    expect(fallbackCalls).toBe(0);
   });
 });
 
@@ -1635,11 +1857,18 @@ describe('provider and configuration contracts', () => {
       reasoning_effort: 'high',
       stream: true,
     });
-    expect(applyRequestOptions({ max_tokens: 4000, temperature: 0.5 }, base, 'anthropic', false)).toEqual({
-      max_tokens: 8192,
-      stream: false,
-      thinking: { type: 'enabled', budget_tokens: 2048 },
+    expect(applyRequestOptions({}, { ...base, reasoningEffortWire: 'minimal' }, 'openai', false)).toMatchObject({
+      reasoning_effort: 'minimal',
     });
+    const omittedResponsesEffort = applyRequestOptions(
+      { reasoning: { effort: 'high' }, reasoning_effort: 'high' },
+      { ...base, reasoningEffortWire: null },
+      'openai-responses',
+      false,
+    );
+    expect(omittedResponsesEffort).not.toHaveProperty('reasoning');
+    expect(omittedResponsesEffort).not.toHaveProperty('reasoning_effort');
+    expect(omittedResponsesEffort.max_output_tokens).toBe(8192);
     expect(() => applyRequestOptions({}, { ...base, extraBody: { messages: [] } }, 'openai', false)).toThrow(
       /cannot override/,
     );
