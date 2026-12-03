@@ -216,7 +216,7 @@ describe('root cascade adoption without the preload relay', () => {
   it('adopts the request selector for a root cascade and persists a chat mirror', () => {
     const choice = selected();
     expect(host.provenance({ cascade_id: remoteSession }, [choice.modelId])).toBeUndefined();
-    expect(host.adoptRootSelection({ cascade_id: remoteSession }, [choice.modelId]))
+    expect(host.adoptUnwitnessedSelection({ cascade_id: remoteSession }, [choice.modelId]))
       .toEqual({ sessionId: remoteSession, role: 'chat' });
     const state = runtime.sessions.load(remoteSession);
     expect(state?.selections.chat).toMatchObject({ modelRecordId: REASONER.toLowerCase(), effort: 'high' });
@@ -225,23 +225,31 @@ describe('root cascade adoption without the preload relay', () => {
       .toMatchObject({ sessionId: remoteSession, role: 'chat' });
   });
 
-  it('treats a matching root_cascade_id or parent_cascade_id as still root, but a different one as a descendant', () => {
+  it('adopts a descendant only while an ancestor is an already tracked provider session', () => {
     const choice = selected();
-    expect(host.adoptRootSelection({ cascade_id: remoteSession, root_cascade_id: remoteSession }, [choice.modelId]))
-      .toEqual({ sessionId: remoteSession, role: 'chat' });
-    expect(host.adoptRootSelection({ cascade_id: 'child-session', root_cascade_id: remoteSession }, [choice.modelId]))
-      .toBeUndefined();
-    expect(host.adoptRootSelection({ cascade_id: 'child-session', parent_cascade_id: remoteSession }, [choice.modelId]))
-      .toBeUndefined();
-    expect(runtime.sessions.load('child-session')).toBeNull();
+    // Unknown ancestry never runs a custom model: there is no configured session to belong to.
+    expect(host.adoptUnwitnessedSelection({ cascade_id: 'orphan-child', root_cascade_id: 'unknown-parent' },
+      [choice.modelId])).toBeUndefined();
+    expect(runtime.sessions.load('orphan-child')).toBeNull();
+
+    expect(host.adoptUnwitnessedSelection({ cascade_id: remoteSession, root_cascade_id: remoteSession },
+      [choice.modelId])).toEqual({ sessionId: remoteSession, role: 'chat' });
+    // The orchestrator's executor phase runs in a descendant; it binds its own selector.
+    expect(host.adoptUnwitnessedSelection({ cascade_id: 'executor-child', root_cascade_id: remoteSession },
+      [selected(PLAIN, undefined).modelId])).toEqual({ sessionId: 'executor-child', role: 'chat' });
+    expect(runtime.sessions.load('executor-child')?.selections.chat)
+      .toMatchObject({ modelRecordId: PLAIN.toLowerCase() });
+    // The ancestor keeps its own selection instead of lending it to the child.
+    expect(runtime.sessions.load(remoteSession)?.selections.chat)
+      .toMatchObject({ modelRecordId: REASONER.toLowerCase(), effort: 'high' });
   });
 
   it('updates the mirror when the same root cascade selects a different custom model', () => {
     const first = selected(REASONER, 'high');
-    host.adoptRootSelection({ cascade_id: remoteSession }, [first.modelId]);
+    host.adoptUnwitnessedSelection({ cascade_id: remoteSession }, [first.modelId]);
     runtime.sessions.load(remoteSession);
     const plain = selected(PLAIN, undefined);
-    expect(host.adoptRootSelection({ cascade_id: remoteSession }, [plain.modelId]))
+    expect(host.adoptUnwitnessedSelection({ cascade_id: remoteSession }, [plain.modelId]))
       .toEqual({ sessionId: remoteSession, role: 'chat' });
     const state = runtime.sessions.load(remoteSession);
     expect(state?.selections.chat).toMatchObject({ modelRecordId: PLAIN.toLowerCase() });
@@ -249,12 +257,12 @@ describe('root cascade adoption without the preload relay', () => {
   });
 
   it('ignores native selectors, unknown selectors and prepared sessions', () => {
-    expect(host.adoptRootSelection({ cascade_id: remoteSession }, [official.modelId, official.value])).toBeUndefined();
-    expect(host.adoptRootSelection({ cascade_id: remoteSession }, [`custom-${UNKNOWN}-high`])).toBeUndefined();
-    expect(host.adoptRootSelection({}, [selected().modelId])).toBeUndefined();
+    expect(host.adoptUnwitnessedSelection({ cascade_id: remoteSession }, [official.modelId, official.value])).toBeUndefined();
+    expect(host.adoptUnwitnessedSelection({ cascade_id: remoteSession }, [`custom-${UNKNOWN}-high`])).toBeUndefined();
+    expect(host.adoptUnwitnessedSelection({}, [selected().modelId])).toBeUndefined();
     expect(runtime.sessions.load(remoteSession)).toBeNull();
     host.record(prepared(selected(), remoteSession));
-    expect(host.adoptRootSelection({ cascade_id: remoteSession }, [selected(PLAIN, undefined).modelId])).toBeUndefined();
+    expect(host.adoptUnwitnessedSelection({ cascade_id: remoteSession }, [selected(PLAIN, undefined).modelId])).toBeUndefined();
   });
 });
 

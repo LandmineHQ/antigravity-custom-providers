@@ -442,6 +442,30 @@ describe('Cloud Code /v1internal:listExperiments proxy boundary', () => {
     ...extra,
   });
 
+  it('retries a dropped catalog connection instead of degrading to saved models only', async () => {
+    let attempts = 0;
+    const upstream = await serve((req, res) => {
+      req.resume();
+      req.on('end', () => {
+        attempts += 1;
+        // The first connection dies the way a startup TLS drop does; the retry must still win.
+        if (attempts === 1) {
+          req.socket.destroy();
+          return;
+        }
+        res.writeHead(200, { 'content-type': 'application/json' });
+        res.end(JSON.stringify({ models: { 'gemini-4-neon': { displayName: 'Gemini 4 Neon' } } }));
+      });
+    });
+    const proxy = await proxyFixture(upstream, [makeModel('models/ordinary', 'ordinary-model')]);
+    const result = await post(`${proxy.url}/v1internal:fetchAvailableModels`);
+    expect(result.status).toBe(200);
+    const body = result.body.toString('utf8');
+    expect(body).toContain('gemini-4-neon');
+    expect(attempts).toBe(2);
+    expect(proxy.log.warn).not.toHaveBeenCalled();
+  });
+
   it('forwards /v1internal:listExperiments untouched when no enabled model opts in', async () => {
     const rawUpstream = JSON.stringify({
       flags: [

@@ -491,4 +491,17 @@ describe('runtime failure boundaries and persistence', () => {
     expect(String(caught)).not.toContain('fixture-secret');
     expect(instance.models().every((model) => model.apiKey === '')).toBe(true);
   });
+
+  it('reattaches credentials to a catalog model before it is dispatched', () => {
+    const instance = runtime(); instance.credentials.update(PROVIDER, { apiKey: 'fixture-dispatch-key' });
+    const catalogModel = instance.models().find((model) => model.modelRecordId === MODEL)!;
+    expect(catalogModel.apiKey).toBe('');
+    const dispatched = instance.withCredentials(catalogModel);
+    expect(dispatched.apiKey).toBe('fixture-dispatch-key');
+    // The enumerated catalog stays secret-free; only the dispatched copy carries the key.
+    expect(instance.models().every((model) => model.apiKey === '')).toBe(true);
+    const alreadyAuthenticated = instance.resolve([`custom-${MODEL}-high`]);
+    if (alreadyAuthenticated.kind !== 'custom') throw new Error('Expected a custom resolution');
+    expect(instance.withCredentials(alreadyAuthenticated.model)).toBe(alreadyAuthenticated.model);
+  });
 });

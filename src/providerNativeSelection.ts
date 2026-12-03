@@ -268,17 +268,24 @@ export class ProviderNativeSelectionHost {
   }
 
   /**
-   * Remote Control and other frontends never run the local preload relay, so a root cascade has no
-   * prepared witness. The request's own selector is still authoritative for that cascade, because a
-   * root request has no ancestor to inherit a model from. Child requests keep failing closed.
+   * Remote Control and other frontends never run the local preload relay, so a cascade can arrive
+   * without a prepared witness. Its own selector is then adopted into that cascade's mirror.
+   *
+   * A root cascade is authoritative for itself. A descendant is adopted only when one of its
+   * ancestors is already a tracked provider session (the orchestrator's executor phase), so an
+   * unrelated child never runs a custom model. Nothing is ever borrowed from the ancestor mirror:
+   * the descendant gets its own entry, and only reachability is shared.
    */
-  adoptRootSelection(labels: unknown, selectors: unknown[]): GenerationProvenance | undefined {
+  adoptUnwitnessedSelection(labels: unknown, selectors: unknown[]): GenerationProvenance | undefined {
     if (!this.runtime.enabled() || !object(labels)) return undefined;
     const cascadeId = text(labels.cascade_id, true);
     if (!cascadeId) return undefined;
     const root = text(labels.root_cascade_id, true), parent = text(labels.parent_cascade_id, true);
-    // Ancestor labels prove the request is not a root turn; such a model may be inherited config.
-    if ((root !== undefined && root !== cascadeId) || (parent !== undefined && parent !== cascadeId)) return undefined;
+    const isRoot = (root === undefined || root === cascadeId) && (parent === undefined || parent === cascadeId);
+    if (!isRoot) {
+      const ancestors = [root, parent].filter((id): id is string => !!id && id !== cascadeId);
+      if (!ancestors.some((id) => !!this.runtime.sessions.load(id))) return undefined;
+    }
     if (this.prepared.has(cascadeId)) return undefined;
     try {
       const catalog = this.runtime.nativeCatalog(), config = this.runtime.config.reload().config;

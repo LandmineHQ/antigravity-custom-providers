@@ -108,6 +108,23 @@ Run: attempt 2 failed (transport error (Unavailable, HTTP 503): Native session s
 
 自动化验证：`provider-native-selection.test.ts` 新增 4 项（根会话采用并持久化、祖先标识判定、改选更新镜像、忽略官方/未知/已准备会话），`provider-proxy-integration.test.ts` 改为“根会话成功 + 后代 503”的端到端断言。
 
+## 编排执行者与启动目录（2026-12-03 补充）
+
+Kimi 可正常生成后，Orchestrator 模式仍报错。实测确认两条独立原因：
+
+1. **执行者阶段跑在子 cascade。** 语言服务器为执行者启动子会话，请求携带 `root_cascade_id` 指向父会话。原先的规则只放行根 cascade，子请求一律 503（`A child request has no witnessed role selection`），随后指数退避重试，界面表现为模型不可用。现改为：子会话在**其祖先已是受管会话**时可采用自身 selector 并写入自己的镜像；祖先镜像不会被借用，未知祖先的子请求仍然失败关闭。
+2. **启动时目录拉取失败会降级为“仅保存模型”**，语言服务器缓存该结果，必须手动点“刷新原生模型目录”才恢复。现已对上游目录请求做有限重试（300 ms、900 ms），仅重试网络错误、5xx 与超时；4xx 与不可解析响应不重试。日志实测：重启后目录请求成功，无 `Native model catalog unavailable` 记录。
+
+实机结果：显式指定执行者模型的子代理可正常计算并回报；`inherit`（继承父模型）路径仍会在上游鉴权处失败，见下节。
+
+## 未解决：子代理 inherit 路径缺少凭据
+
+`inherit` 子代理请求被正确拦截并路由到 DeepSeek，但上游返回 `invalid_api_key`。已在本地验证：同一 provider（`c5a549d3…`）的普通生成与直连探针均返回 200，凭据文件中也存在该 provider 的条目。调用栈显示请求经 `handleCustomModelRequest` 进入传输层，模型名为 `models/record-9d20a327…-max`，而该次派发的模型对象 `apiKey` 为空。
+
+已实施但未闭环的改动：`ProviderRuntime.withCredentials` 在派发前按 provider 记录补回凭据，`handleCustomModelRequest` 调用它；单元测试覆盖“目录模型无密钥、派发副本有密钥”。实机仍复现，说明该路径取到的模型对象与被补凭据的对象不是同一份，尚未定位到具体分叉。
+
+下一步：在 `withCredentials` 内针对该 model record 打印命中/未命中，或在派发前直接以 `modelRecordId` 重新解析而非复用传入对象。
+
 ## 剩余边界
 
 - 该修复把启用自定义角色时的实验来源固定为 Cloud Code，因此不会同时使用 AICode 网关的实验配置；两者结构相同，本次 Cloud Code 返回的条目更多，但长期差异未经厂商确认。

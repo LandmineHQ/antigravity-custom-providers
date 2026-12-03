@@ -87,11 +87,15 @@ export declare class ProviderNativeSelectionHost {
     /** Only real cascade labels are considered. hashedsession_id, body flags, and a global "last session" are never used. */
     provenance(labels: unknown, selectors: unknown[]): GenerationProvenance | undefined;
     /**
-     * Remote Control and other frontends never run the local preload relay, so a root cascade has no
-     * prepared witness. The request's own selector is still authoritative for that cascade, because a
-     * root request has no ancestor to inherit a model from. Child requests keep failing closed.
+     * Remote Control and other frontends never run the local preload relay, so a cascade can arrive
+     * without a prepared witness. Its own selector is then adopted into that cascade's mirror.
+     *
+     * A root cascade is authoritative for itself. A descendant is adopted only when one of its
+     * ancestors is already a tracked provider session (the orchestrator's executor phase), so an
+     * unrelated child never runs a custom model. Nothing is ever borrowed from the ancestor mirror:
+     * the descendant gets its own entry, and only reachability is shared.
      */
-    adoptRootSelection(labels: unknown, selectors: unknown[]): GenerationProvenance | undefined;
+    adoptUnwitnessedSelection(labels: unknown, selectors: unknown[]): GenerationProvenance | undefined;
     /** A renderer's lifetime does not own durable custom mirrors. It only owns its uncommitted intentions and witnesses. */
     releaseScope(scopeId: string): void;
     private prepare;

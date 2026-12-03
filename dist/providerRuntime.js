@@ -165,6 +165,30 @@ class ProviderRuntime {
         return result;
     }
     models() { return this.nativeCatalog().variants.map((variant) => this.variantModel(variant, false)); }
+    /**
+     * Re-attach credentials to a catalog model immediately before it is sent. `models()` deliberately
+     * omits them so the enumerated catalog can be handed to the native client without secrets, but a
+     * dispatch path that selects straight from that list would otherwise send an unauthenticated request.
+     */
+    withCredentials(model) {
+        if (model.apiKey || model.rawUrl || model.allowUnauthorized)
+            return model;
+        try {
+            const provider = Object.values(this.config.reload().config.providers)
+                .find((entry) => sameId(entry.recordId, model.providerRecordId))
+                // A catalog entry can outlive the provider record; its own UUID still identifies the secret.
+                ?? { recordId: model.providerRecordId };
+            const authentication = this.credentials.resolve(provider);
+            if (!authentication.apiKey)
+                return model;
+            return { ...model, apiKey: authentication.apiKey,
+                customHeaders: { ...authentication.headers, ...(model.customHeaders || {}) } };
+        }
+        catch {
+            // A malformed configuration is reported by the transport's own fail-closed check.
+            return model;
+        }
+    }
     resolve(selectors, provenance = {}) {
         const internal = provenance.isInternal === true || AUXILIARY_PURPOSES.has(provenance.requestType || '');
         // Explicit native applies to user-selected generation; auxiliary calls use their own latest mapping.

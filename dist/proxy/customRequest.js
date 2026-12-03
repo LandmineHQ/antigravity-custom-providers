@@ -422,12 +422,19 @@ async function runCustomModelRequest(res, primary, originalBody, isStream, allMo
                     headerLatencyMs = Date.now() - upstreamStartedAt;
                     const status = upstream.statusCode || 502;
                     if (status < 200 || status >= 300) {
-                        const errorBody = status === 400 ||
+                        const errorBody = !cloudCode ||
+                            status === 400 ||
                             status === 422 ||
                             (cloudCode && [403, 429].includes(status)) ||
                             (opencode && [401, 403].includes(status))
                             ? await boundedErrorBody(upstream)
                             : '';
+                        // Provider-side failures are otherwise opaque to the user; keep a bounded, redacted copy.
+                        if (!cloudCode && errorBody)
+                            process.stderr.write(`[Proxy] Provider ${status} response at ${new Date().toISOString()} (${model.name}): ${errorBody
+                                .replace(/(sk-[A-Za-z0-9._-]{6,}|Bearer\s+[A-Za-z0-9._-]+)/g, '<redacted>')
+                                .replace(/[\u0000-\u001f\u007f]/g, ' ')
+                                .slice(0, 400)}\n`);
                         const decision = cloudCode && (0, googlePoolFailover_1.isGoogleQuotaFailure)(status, errorBody)
                             ? (0, googlePoolPolicy_1.classifyGoogleRateLimit)(errorBody, upstream.headers['retry-after'])
                             : undefined;

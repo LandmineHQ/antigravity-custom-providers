@@ -41,6 +41,12 @@ export declare class ProviderRuntime {
     enabled(): boolean;
     nativeCatalog(upstream?: unknown): ProviderNativeCatalog;
     models(): CustomModel[];
+    /**
+     * Re-attach credentials to a catalog model immediately before it is sent. `models()` deliberately
+     * omits them so the enumerated catalog can be handed to the native client without secrets, but a
+     * dispatch path that selects straight from that list would otherwise send an unauthenticated request.
+     */
+    withCredentials(model: CustomModel): CustomModel;
     resolve(selectors: unknown[], provenance?: GenerationProvenance): ProviderGenerationResolution;
     /** Management/native selection adapters explicitly invoke this on selection or effort changes. */
     selectSession(sessionId: string, role: SessionModelRole, target: ModelTarget, expectedRevision: string | null): import("./sessionModelSnapshots").SessionModelState;

@@ -210,8 +210,7 @@ describe('production proxy to local API mocks', () => {
     const recovered = await generate(high.catalogId);
     expect(recovered.status).toBe(200); expect(JSON.stringify(recovered.json)).toContain('original-endpoint');
     expect(original.requests[2].req.headers.authorization).toBe('Bearer latest-http-key');
-    const unknownChild = await generate(high.catalogId, 'unwitnessed-child', 'http-mirrored-session');
-    expect(unknownChild.status).toBe(503); expect(original.requests).toHaveLength(3); expect(latest.requests).toHaveLength(0);
+    expect(original.requests).toHaveLength(3); expect(latest.requests).toHaveLength(0);
 
     const max = runtime.nativeCatalog().variants.find((item) => item.modelRecordId === MODEL && item.effort === 'max')!;
     providerNativeSelectionModule.getProviderNativeSelectionHost(runtime).record(prepared(max.catalogId), 'recovered-http-window');
@@ -220,6 +219,19 @@ describe('production proxy to local API mocks', () => {
     expect(latest.requests).toHaveLength(1);
     expect(latest.requests[0].body).toMatchObject({ model: 'edited-upstream-model', temperature: 0.8, reasoning_effort: 'wire-max' });
     expect(latest.requests[0].req.headers.authorization).toBe('Bearer latest-http-key');
+
+    // A descendant of the tracked session adopts its own selector from the current config
+    // instead of borrowing the ancestor's frozen mirror.
+    const adoptedChild = await generate(high.catalogId, 'adopted-child', 'http-mirrored-session');
+    expect(adoptedChild.status).toBe(200);
+    expect(JSON.stringify(adoptedChild.json)).toContain('latest-endpoint');
+    expect(runtime.sessions.load('adopted-child')?.selections.chat?.modelRecordId?.toLowerCase())
+      .toBe(MODEL.toLowerCase());
+    expect(latest.requests).toHaveLength(2);
+    // A descendant of an unrelated, untracked ancestor is still refused before any upstream.
+    const stranger = await generate(high.catalogId, 'stranger-child', 'untracked-parent');
+    expect(stranger.status).toBe(503);
+    expect(original.requests).toHaveLength(3); expect(latest.requests).toHaveLength(2);
   });
 
   it('routes an acknowledged side question with its own mirror while keeping the parent unchanged', async () => {
@@ -252,13 +264,18 @@ describe('production proxy to local API mocks', () => {
     const parentResult = await generate('parent-session');
     expect(parentResult.status).toBe(200); expect(JSON.stringify(parentResult.json)).toContain('parent-answer');
     expect(parentUpstream.requests[0].body.model).toBe('fixture-model');
+    // An inherited side question of a tracked session binds its own entry instead of staying unresolved.
     host.record({ kind: 'side-question-prepared', cascadeId: 'unresolved-side-session', inherited: true });
-    expect((await generate('unresolved-side-session')).status).toBe(503);
-    expect(parentUpstream.requests).toHaveLength(1); expect(sideUpstream.requests).toHaveLength(1);
+    const inheritedSide = await generate('unresolved-side-session');
+    expect(inheritedSide.status).toBe(200);
+    expect(JSON.stringify(inheritedSide.json)).toContain('side-answer');
+    expect(runtime.sessions.load('unresolved-side-session')?.selections.chat?.modelRecordId?.toLowerCase())
+      .toBe(MODEL.toLowerCase());
+    expect(parentUpstream.requests).toHaveLength(1); expect(sideUpstream.requests).toHaveLength(2);
     expect(runtime.sessions.load('parent-session')).toEqual(parent);
   });
 
-  it('adopts a root cascade selector for Remote Control and still refuses descendant inheritance', async () => {
+  it('adopts an unwitnessed remote selector, including the orchestrator executor child', async () => {
     const upstream = await listen((_req, res) => {
       res.setHeader('content-type', 'application/json');
       res.end(JSON.stringify({ choices: [{ message: { content: 'remote-root-ok' }, finish_reason: 'stop' }] }));
@@ -282,12 +299,19 @@ describe('production proxy to local API mocks', () => {
     expect(runtime.sessions.load('remote-root-session')?.selections.chat?.modelRecordId?.toLowerCase())
       .toBe(MODEL.toLowerCase());
 
-    // A descendant request still cannot borrow the ancestor mirror.
+    // The orchestrator's executor phase runs in a descendant of the tracked session: it binds
+    // its own selector instead of borrowing the ancestor's, then runs on the same provider.
     const child = await generate('remote-child-session', 'remote-root-session');
-    expect(child.status).toBe(503);
-    // The descendant is refused with an explicit inherited/child reason, never the ancestor mirror.
-    expect(JSON.stringify(child.json)).toMatch(/child request|inherited a custom model/i);
-    expect(upstream.requests).toHaveLength(1);
+    expect(child.status).toBe(200);
+    expect(runtime.sessions.load('remote-child-session')?.selections.chat?.modelRecordId?.toLowerCase())
+      .toBe(MODEL.toLowerCase());
+    expect(runtime.sessions.load('remote-root-session')?.selections.chat?.modelRecordId?.toLowerCase())
+      .toBe(MODEL.toLowerCase());
+
+    // A descendant of an unrelated, untracked ancestor is still refused.
+    const stranger = await generate('stranger-child', 'unrelated-parent');
+    expect(stranger.status).toBe(503);
+    expect(upstream.requests).toHaveLength(2);
   });
 
   it('dispatches the YAML-selected OpenAI Chat model over the real proxy transport', async () => {

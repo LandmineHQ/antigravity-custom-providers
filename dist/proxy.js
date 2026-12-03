@@ -144,16 +144,28 @@ function providerGenerationModel(selectors, body) {
             typeof body?.request_type === 'string' ? body.request_type : undefined;
         const internal = require('./providerRuntime').isKnownInternalRequestType(requestType);
         const selections = require('./providerNativeSelection').getProviderNativeSelectionHost(runtime);
-        let provenance = internal ? undefined : selections.provenance(labels, selectors);
+        let provenance;
+        let unresolved;
+        if (!internal) {
+            try {
+                provenance = selections.provenance(labels, selectors);
+            }
+            // A descendant with a tracked ancestor reports role-unresolved here; adoption may still
+            // resolve it below, so keep the error until that attempt is known to have failed.
+            catch (error) {
+                unresolved = error;
+            }
+        }
         let resolution = runtime.resolve(selectors, { ...provenance, requestType });
         if (!internal && !provenance) {
-            // Remote Control has no local preload witness. A root cascade may adopt its own selector;
-            // descendant cascades keep failing closed instead of borrowing an ancestor mirror.
-            const adopted = selections.adoptRootSelection(labels, selectors);
+            // Remote Control has no local preload witness; the cascade adopts its own selector.
+            const adopted = selections.adoptUnwitnessedSelection(labels, selectors);
             if (adopted) {
                 provenance = adopted;
                 resolution = runtime.resolve(selectors, { ...adopted, requestType });
             }
+            else if (unresolved)
+                throw unresolved;
         }
         // Native custom conversations must complete their host persistence acknowledgement first.
         // Ad-hoc API calls without native cascade metadata remain supported.
@@ -531,7 +543,11 @@ function hasSubagentTool(body) {
         body.contents?.some((content) => content.parts?.some((part) => part.functionCall?.name === 'invoke_subagent')) ||
         false);
 }
-/** Forward the native model catalog and add saved models; any upstream failure lists saved models only. */
+/**
+ * Forward the native model catalog and add saved models. A transient failure is retried before the
+ * response degrades to saved models only, because the language server caches that catalog until the
+ * user manually refreshes it.
+ */
 function forwardCloudCodeCatalog(req, res, body, targetUrl) {
     const parsedUrl = new URL(req.url, targetUrl);
     const fwdHeaders = forwardingHeaders(req.headers);
@@ -539,6 +555,8 @@ function forwardCloudCodeCatalog(req, res, body, targetUrl) {
     fwdHeaders['content-length'] = String(body.length);
     delete fwdHeaders['accept-encoding'];
     let responded = false;
+    let retries = 0;
+    const retryDelays = [300, 900];
     const reply = (catalog = {}, failure) => {
         if (responded || res.headersSent || res.writableEnded || res.destroyed || res.socket?.destroyed)
             return;
@@ -550,44 +568,63 @@ function forwardCloudCodeCatalog(req, res, body, targetUrl) {
         res.writeHead(200, { 'Content-Type': 'application/json' });
         res.end(JSON.stringify(customCloudCodeCatalog(catalog)));
     };
-    const googleReq = https.request(parsedUrl, { method: req.method, headers: fwdHeaders }, (googleRes) => {
-        const chunks = [];
-        let length = 0;
-        googleRes.on('data', (chunk) => {
-            const bytes = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
-            length += bytes.length;
-            if (length > 8 * 1024 * 1024) {
-                reply({}, 'response larger than 8 MB');
-                googleReq.destroy();
-                return;
-            }
-            chunks.push(bytes);
+    // Retry only failures that a second attempt can plausibly fix; a 4xx or a malformed body cannot.
+    const fail = (reason, retriable) => {
+        if (responded)
+            return;
+        // Some embedders evaluate this module without timer globals; a retry is then skipped.
+        const schedule = typeof setTimeout === 'function' ? setTimeout : undefined;
+        if (retriable && schedule && retries < retryDelays.length) {
+            const timer = schedule(send, retryDelays[retries++]);
+            timer.unref?.();
+            return;
+        }
+        reply({}, reason);
+    };
+    const send = () => {
+        if (responded)
+            return;
+        const googleReq = https.request(parsedUrl, { method: req.method, headers: fwdHeaders }, (googleRes) => {
+            const chunks = [];
+            let length = 0;
+            googleRes.on('data', (chunk) => {
+                const bytes = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+                length += bytes.length;
+                if (length > 8 * 1024 * 1024) {
+                    reply({}, 'response larger than 8 MB');
+                    googleReq.destroy();
+                    return;
+                }
+                chunks.push(bytes);
+            });
+            googleRes.on('error', () => fail('response error', true));
+            googleRes.on('aborted', () => fail('response aborted', true));
+            googleRes.on('end', () => {
+                const status = googleRes.statusCode || 0;
+                if (!status || status < 200 || status >= 300) {
+                    fail(`HTTP ${status || 'unknown'}`, status >= 500 || status === 0);
+                    return;
+                }
+                try {
+                    reply(JSON.parse(Buffer.concat(chunks).toString('utf8')));
+                }
+                catch {
+                    fail('unreadable response', false);
+                }
+            });
         });
-        googleRes.on('error', () => reply({}, 'response error'));
-        googleRes.on('aborted', () => reply({}, 'response aborted'));
-        googleRes.on('end', () => {
-            if (!googleRes.statusCode || googleRes.statusCode < 200 || googleRes.statusCode >= 300) {
-                reply({}, `HTTP ${googleRes.statusCode || 'unknown'}`);
-                return;
-            }
-            try {
-                reply(JSON.parse(Buffer.concat(chunks).toString('utf8')));
-            }
-            catch {
-                reply({}, 'unreadable response');
-            }
+        // Install before headers arrive: an upstream that never sends headers still gets a bounded fallback.
+        googleReq.setTimeout(30000, () => {
+            fail('timed out', true);
+            googleReq.destroy();
         });
-    });
-    // Install before headers arrive: an upstream that never sends headers still gets a bounded fallback.
-    googleReq.setTimeout(30000, () => {
-        reply({}, 'timed out');
-        googleReq.destroy();
-    });
-    googleReq.on('error', (error) => reply({}, error.message));
-    trackUpstream(googleReq);
-    if (body.length > 0)
-        googleReq.write(body);
-    googleReq.end();
+        googleReq.on('error', (error) => fail(error.message, true));
+        trackUpstream(googleReq);
+        if (body.length > 0)
+            googleReq.write(body);
+        googleReq.end();
+    };
+    send();
 }
 function optedInOrchestratorRoleIds() {
     const runtime = providerRuntime();
@@ -1002,7 +1039,9 @@ function downloadFileContent(url, authHeader) {
 function handleCustomModelRequest(res, model, body, isStream, cloudEnvelope = true) {
     if (res.destroyed || res.writableEnded || rejectDuringShutdown(res))
         return;
-    void (0, customRequest_1.runCustomModelRequest)(res, model, body, isStream, loadCustomModels(), cloudEnvelope);
+    // Subagent and other list-selected paths hand over a catalog model, which carries no secret.
+    const authenticated = providerRuntime()?.withCredentials(model) ?? model;
+    void (0, customRequest_1.runCustomModelRequest)(res, authenticated, body, isStream, loadCustomModels(), cloudEnvelope);
 }
 function readVarint(buf, offset) {
     let result = 0;
