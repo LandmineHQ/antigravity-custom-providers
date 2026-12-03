@@ -55,6 +55,27 @@ class ProviderRoutingError extends Error {
 exports.ProviderRoutingError = ProviderRoutingError;
 /** These native request purposes are intrinsically auxiliary; agent/plan/chat are deliberately not guessed. */
 const AUXILIARY_PURPOSES = new Set(['checkpoint', 'context_check', 'generate_commit_message', 'agent_monitoring', 'antigravity_review']);
+/**
+ * Resolve a readable catalog ID (or `models/<id>`) back to its configured model, including models
+ * that are currently disabled. That keeps "the model is disabled" reportable after a rename or a
+ * restart, where the published catalog no longer contains the ID.
+ */
+function readableTargetIn(config, selector) {
+    const wanted = selector.replace(/^models\//, '');
+    for (const provider of Object.values(config.providers)) {
+        for (const model of provider.models) {
+            const base = (0, providerNativeCatalog_1.readableFamilyId)(model);
+            if (wanted === base)
+                return { kind: 'model', providerRecordId: provider.recordId, modelRecordId: model.recordId };
+            for (const effort of Object.keys(model.reasoningEfforts || {})) {
+                if (wanted === `${base}-${effort}`)
+                    return { kind: 'model', providerRecordId: provider.recordId, modelRecordId: model.recordId,
+                        effort: effort };
+            }
+        }
+    }
+    return undefined;
+}
 const apiFormat = (api) => api === 'openai-completions' ? 'openai' : api === 'openai-responses' ? 'openai-responses' :
     api === 'anthropic-messages' ? 'anthropic' : 'google';
 const UUID_SOURCE = '[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}';
@@ -131,6 +152,7 @@ function stableSelection(selector) {
         throw new ProviderRoutingError('Selected custom model reasoning effort is unavailable; reselect the model and effort.');
     return { modelRecordId: match[1].toLowerCase(), ...(match[2] === undefined ? {} : { effort: match[2] }) };
 }
+const retiredAliasCache = new Map();
 class ProviderRuntime {
     constructor(directory, codec) {
         this.directory = directory;
@@ -140,6 +162,10 @@ class ProviderRuntime {
         this.credentials = new providerCredentials_1.ProviderCredentialStore(path.join(directory, 'provider_credentials.json'), codec);
         this.sessions = new sessionModelSnapshots_1.SessionModelSnapshots({ directory: path.join(directory, 'session_models'), codec });
         this.closeSubscription = this.config.subscribe(() => { this.catalogRevision = undefined; this.activated = true; });
+        // A replacement runtime in the same process must still recognize spellings the previous one published.
+        const shared = path.resolve(this.directory);
+        this.retiredAliases = retiredAliasCache.get(shared) ?? new Map();
+        retiredAliasCache.set(shared, this.retiredAliases);
     }
     /** Once YAML is observed, deleting it cannot silently reactivate old JSON in this runtime. */
     enabled() {
@@ -159,6 +185,20 @@ class ProviderRuntime {
             externalModelName: variant.model.id,
         })), upstream);
         const result = (0, providerNativeCatalog_1.buildProviderNativeCatalog)(snapshot.config, identities, upstream);
+        // Readable IDs change with the model name and disappear when it is disabled or deleted, so keep
+        // the previous spellings reachable: resolving them must still report disabled/deleted, not origin.
+        if (this.catalog) {
+            for (const [alias, variant] of this.catalog.routing) {
+                if (result.routing.has(alias))
+                    continue;
+                this.retiredAliases.set(alias, {
+                    kind: 'model',
+                    providerRecordId: variant.providerRecordId,
+                    modelRecordId: variant.modelRecordId,
+                    ...(variant.effort === undefined ? {} : { effort: variant.effort }),
+                });
+            }
+        }
         this.catalog = result;
         this.catalogRevision = snapshot.revision;
         this.catalogUpstream = upstream;
@@ -188,6 +228,19 @@ class ProviderRuntime {
             // A malformed configuration is reported by the transport's own fail-closed check.
             return model;
         }
+    }
+    /** The target a previously published spelling belongs to, if this runtime ever published it. */
+    retiredTarget(selector) {
+        return typeof selector === 'string' ? this.retiredAliases.get(selector) : undefined;
+    }
+    /** Every spelling this runtime still recognizes for a target, including retired catalog IDs. */
+    knownAliases(target) {
+        const aliases = [];
+        for (const [alias, item] of this.retiredAliases)
+            if (sameId(item.providerRecordId, target.providerRecordId)
+                && sameId(item.modelRecordId, target.modelRecordId) && item.effort === target.effort)
+                aliases.push(alias);
+        return aliases;
     }
     resolve(selectors, provenance = {}) {
         const internal = provenance.isInternal === true || AUXILIARY_PURPOSES.has(provenance.requestType || '');
@@ -234,6 +287,10 @@ class ProviderRuntime {
                     }
                     if (!target && owner)
                         throw new ProviderRoutingError('Selected custom model alias is unavailable; reselect the model.');
+                    // A renamed/disabled/deleted model keeps its previous readable ID resolvable to its own
+                    // failure, so an old page reports "disabled" or "deleted" instead of falling through to native.
+                    if (!target && typeof selector === 'string')
+                        target = this.retiredAliases.get(selector) || readableTargetIn(state.config, selector);
                 }
                 if (target) {
                     if (mirror && sameId(mirror.providerRecordId, target.providerRecordId)

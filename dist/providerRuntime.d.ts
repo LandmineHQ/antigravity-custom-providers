@@ -35,6 +35,8 @@ export declare class ProviderRuntime {
     private catalogUpstream;
     private activated;
     private readonly observedLegacyAliases;
+    /** Spellings that a previous catalog published; they must keep reporting their own failure. */
+    private readonly retiredAliases;
     private readonly closeSubscription;
     constructor(directory: string, codec: SecretCodec);
     /** Once YAML is observed, deleting it cannot silently reactivate old JSON in this runtime. */
@@ -47,6 +49,10 @@ export declare class ProviderRuntime {
      * dispatch path that selects straight from that list would otherwise send an unauthenticated request.
      */
     withCredentials(model: CustomModel): CustomModel;
+    /** The target a previously published spelling belongs to, if this runtime ever published it. */
+    retiredTarget(selector: unknown): ModelTarget | undefined;
+    /** Every spelling this runtime still recognizes for a target, including retired catalog IDs. */
+    knownAliases(target: ModelTarget): string[];
     resolve(selectors: unknown[], provenance?: GenerationProvenance): ProviderGenerationResolution;
     /** Management/native selection adapters explicitly invoke this on selection or effort changes. */
     selectSession(sessionId: string, role: SessionModelRole, target: ModelTarget, expectedRevision: string | null): import("./sessionModelSnapshots").SessionModelState;

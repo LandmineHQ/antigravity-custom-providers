@@ -1,5 +1,6 @@
 "use strict";
 Object.defineProperty(exports, "__esModule", { value: true });
+exports.readableFamilyId = readableFamilyId;
 exports.enumerateNativeVariants = enumerateNativeVariants;
 exports.buildProviderNativeCatalog = buildProviderNativeCatalog;
 exports.resolveProviderNativeVariant = resolveProviderNativeVariant;
@@ -17,6 +18,20 @@ const COLLECTIONS = ['models', 'availableModels', 'available_models'];
 const GROUP_COLLECTIONS = ['groupedModels', 'grouped_models'];
 const object = (value) => value !== null && typeof value === 'object' && !Array.isArray(value);
 const activeProvider = (provider) => provider.enabled !== false && typeof provider.baseURL === 'string' && provider.baseURL.trim().length > 0;
+/**
+ * Model IDs are user-visible: the swarm board and subagent rows print them verbatim, so they are
+ * derived from the model name. Anything outside the native ID alphabet is folded to a dash, and an
+ * empty or purely numeric result keeps the stable UUID form.
+ */
+function readableFamilyId(model) {
+    const raw = (model.id || model.name || '').trim();
+    const folded = raw
+        .replace(/[^0-9A-Za-z._-]+/g, '-')
+        .replace(/-+/g, '-')
+        .replace(/^[-._]+|[-._]+$/g, '')
+        .slice(0, 64);
+    return folded && !/^\d+$/.test(folded) ? folded : `custom-${model.recordId.toLowerCase()}`;
+}
 /** Enumerate before allocating identities. No identity allocation, credential access, or config I/O occurs here. */
 function enumerateNativeVariants(config) {
     const snapshot = structuredClone(config);
@@ -28,6 +43,7 @@ function enumerateNativeVariants(config) {
             if (model.enabled === false)
                 continue;
             const uuid = model.recordId.toLowerCase();
+            // Roles and saved settings keep the stable UUID family; the selectable ID is readable.
             const familyId = `custom-${uuid}`;
             const entries = model.reasoningEfforts ? Object.entries(model.reasoningEfforts) : [];
             const efforts = entries.length
@@ -145,7 +161,28 @@ function buildProviderNativeCatalog(config, identities, upstream = {}) {
     const variants = [];
     const routing = new Map();
     const roles = { orchestrators: [], executors: [] };
-    const specs = enumerateNativeVariants(config);
+    // The readable ID is user-visible (pickers, swarm board, subagent rows), so it must stay unique
+    // against both the native inventory and every other configured model.
+    // Native ownership is a skip (checked below), not a rename; this set only de-duplicates our own.
+    const usedReadableIds = new Set();
+    const readableByModel = new Map();
+    const specs = enumerateNativeVariants(config).map((spec) => {
+        const suffix = spec.catalogId.slice(spec.familyId.length);
+        let readable = readableByModel.get(spec.modelRecordId);
+        if (!readable) {
+            const taken = (value) => usedReadableIds.has(value.toLowerCase());
+            readable = readableFamilyId(spec.model);
+            if (taken(readable))
+                readable = `${readable}-${spec.providerId}`.replace(/[^0-9A-Za-z._-]+/g, '-');
+            if (taken(readable))
+                readable = `${readable}-${spec.modelRecordId.slice(0, 8)}`;
+            if (taken(readable))
+                readable = spec.catalogId;
+            usedReadableIds.add(readable.toLowerCase());
+            readableByModel.set(spec.modelRecordId, readable);
+        }
+        return { ...spec, catalogId: `${readable}${suffix}` };
+    });
     const diagnose = (spec, code, message) => {
         diagnostics.push({
             code,
@@ -256,9 +293,13 @@ function buildProviderNativeCatalog(config, identities, upstream = {}) {
             displayName,
         };
         variants.push(variant);
+        // The UUID form predates readable IDs; keep resolving it so existing selections keep working.
+        const legacy = `custom-${spec.modelRecordId}${spec.effort === undefined ? '' : `-${spec.effort}`}`;
         for (const alias of [
             spec.catalogId,
             `models/${spec.catalogId}`,
+            legacy,
+            `models/${legacy}`,
             spec.identityName,
             allocated.id,
             `models/${allocated.id}`,
@@ -296,10 +337,18 @@ function buildProviderNativeCatalog(config, identities, upstream = {}) {
         });
         // Native ZW matches eligibility after stripping the effort suffix. Publish the family once;
         // the individual catalog IDs and placeholder enums still identify each selectable variant.
-        if (spec.model.nativeRoles?.includes('orchestrator') && !roles.orchestrators.includes(spec.familyId))
-            roles.orchestrators.push(spec.familyId);
-        if (spec.model.nativeRoles?.includes('executor') && !roles.executors.includes(spec.familyId))
-            roles.executors.push(spec.familyId);
+        // ZW matches the effort-stripped catalog ID, so both the stable family and the readable base
+        // must be listed or the role menu would drop one of the spellings.
+        const readableBase = readableByModel.get(spec.modelRecordId);
+        const roleIds = readableBase && readableBase !== spec.familyId ? [spec.familyId, readableBase] : [spec.familyId];
+        if (spec.model.nativeRoles?.includes('orchestrator'))
+            for (const id of roleIds)
+                if (!roles.orchestrators.includes(id))
+                    roles.orchestrators.push(id);
+        if (spec.model.nativeRoles?.includes('executor'))
+            for (const id of roleIds)
+                if (!roles.executors.includes(id))
+                    roles.executors.push(id);
     }
     const catalog = (0, modelCatalog_1.mergeCloudCodeCatalog)(native, entries);
     const groups = {};

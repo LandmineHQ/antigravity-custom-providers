@@ -8,7 +8,7 @@ import { SessionModelSnapshots, SessionModelSnapshotError, getExecutionSelection
   type SessionModelSnapshot } from './sessionModelSnapshots';
 import { REASONING_EFFORTS, resolveModelTarget, type ProviderRecord, type ProviderModel, type ModelTarget,
   type ProviderConfig, type ReasoningEffort } from './providerConfig';
-import { enumerateNativeVariants, buildProviderNativeCatalog, resolveProviderNativeVariant,
+import { enumerateNativeVariants, buildProviderNativeCatalog, readableFamilyId, resolveProviderNativeVariant,
   type NativeVariantSpec, type ProviderNativeCatalog } from './providerNativeCatalog';
 import { allocateModelIdentities } from './modelIdentity';
 import type { SecretCodec } from './modelStore';
@@ -32,6 +32,27 @@ export type ProviderGenerationResolution =
 
 /** These native request purposes are intrinsically auxiliary; agent/plan/chat are deliberately not guessed. */
 const AUXILIARY_PURPOSES = new Set(['checkpoint', 'context_check', 'generate_commit_message', 'agent_monitoring', 'antigravity_review']);
+
+/**
+ * Resolve a readable catalog ID (or `models/<id>`) back to its configured model, including models
+ * that are currently disabled. That keeps "the model is disabled" reportable after a rename or a
+ * restart, where the published catalog no longer contains the ID.
+ */
+function readableTargetIn(config: ProviderConfig, selector: string): ModelTarget | undefined {
+  const wanted = selector.replace(/^models\//, '');
+  for (const provider of Object.values(config.providers)) {
+    for (const model of provider.models) {
+      const base = readableFamilyId(model);
+      if (wanted === base) return { kind: 'model', providerRecordId: provider.recordId, modelRecordId: model.recordId };
+      for (const effort of Object.keys(model.reasoningEfforts || {})) {
+        if (wanted === `${base}-${effort}`)
+          return { kind: 'model', providerRecordId: provider.recordId, modelRecordId: model.recordId,
+            effort: effort as ReasoningEffort };
+      }
+    }
+  }
+  return undefined;
+}
 const apiFormat = (api: ProviderRecord['api']): CustomModel['apiFormat'] =>
   api === 'openai-completions' ? 'openai' : api === 'openai-responses' ? 'openai-responses' :
     api === 'anthropic-messages' ? 'anthropic' : 'google';
@@ -102,6 +123,8 @@ function stableSelection(selector: unknown): { modelRecordId: string; effort?: R
   return { modelRecordId: match[1].toLowerCase(), ...(match[2] === undefined ? {} : { effort: match[2] as ReasoningEffort }) };
 }
 
+const retiredAliasCache = new Map<string, Map<string, ModelTarget>>();
+
 export class ProviderRuntime {
   readonly config: ProviderConfigStore;
   readonly credentials: ProviderCredentialStore;
@@ -111,6 +134,8 @@ export class ProviderRuntime {
   private catalogUpstream: unknown;
   private activated = false;
   private readonly observedLegacyAliases = new Set<string>();
+  /** Spellings that a previous catalog published; they must keep reporting their own failure. */
+  private readonly retiredAliases: Map<string, ModelTarget>;
   private readonly closeSubscription: () => void;
 
   constructor(readonly directory: string, codec: SecretCodec) {
@@ -118,6 +143,10 @@ export class ProviderRuntime {
     this.credentials = new ProviderCredentialStore(path.join(directory, 'provider_credentials.json'), codec);
     this.sessions = new SessionModelSnapshots({ directory: path.join(directory, 'session_models'), codec });
     this.closeSubscription = this.config.subscribe(() => { this.catalogRevision = undefined; this.activated = true; });
+    // A replacement runtime in the same process must still recognize spellings the previous one published.
+    const shared = path.resolve(this.directory);
+    this.retiredAliases = retiredAliasCache.get(shared) ?? new Map<string, ModelTarget>();
+    retiredAliasCache.set(shared, this.retiredAliases);
   }
 
   /** Once YAML is observed, deleting it cannot silently reactivate old JSON in this runtime. */
@@ -137,6 +166,19 @@ export class ProviderRuntime {
       externalModelName: variant.model.id,
     })), upstream);
     const result = buildProviderNativeCatalog(snapshot.config, identities, upstream as Record<string, unknown>);
+    // Readable IDs change with the model name and disappear when it is disabled or deleted, so keep
+    // the previous spellings reachable: resolving them must still report disabled/deleted, not origin.
+    if (this.catalog) {
+      for (const [alias, variant] of this.catalog.routing) {
+        if (result.routing.has(alias)) continue;
+        this.retiredAliases.set(alias, {
+          kind: 'model',
+          providerRecordId: variant.providerRecordId,
+          modelRecordId: variant.modelRecordId,
+          ...(variant.effort === undefined ? {} : { effort: variant.effort }),
+        });
+      }
+    }
     this.catalog = result; this.catalogRevision = snapshot.revision; this.catalogUpstream = upstream;
     return result;
   }
@@ -163,6 +205,21 @@ export class ProviderRuntime {
       // A malformed configuration is reported by the transport's own fail-closed check.
       return model;
     }
+  }
+
+  /** The target a previously published spelling belongs to, if this runtime ever published it. */
+  retiredTarget(selector: unknown): ModelTarget | undefined {
+    return typeof selector === 'string' ? this.retiredAliases.get(selector) : undefined;
+  }
+
+  /** Every spelling this runtime still recognizes for a target, including retired catalog IDs. */
+  knownAliases(target: ModelTarget): string[] {
+    const aliases: string[] = [];
+    for (const [alias, item] of this.retiredAliases)
+      if (sameId(item.providerRecordId, target.providerRecordId)
+        && sameId(item.modelRecordId, target.modelRecordId) && item.effort === target.effort)
+        aliases.push(alias);
+    return aliases;
   }
 
   resolve(selectors: unknown[], provenance: GenerationProvenance = {}): ProviderGenerationResolution {
@@ -202,6 +259,10 @@ export class ProviderRuntime {
             target = { kind: 'model', providerRecordId, ...stable };
           }
           if (!target && owner) throw new ProviderRoutingError('Selected custom model alias is unavailable; reselect the model.');
+          // A renamed/disabled/deleted model keeps its previous readable ID resolvable to its own
+          // failure, so an old page reports "disabled" or "deleted" instead of falling through to native.
+          if (!target && typeof selector === 'string')
+            target = this.retiredAliases.get(selector) || readableTargetIn(state.config, selector);
         }
         if (target) {
           if (mirror && sameId(mirror.providerRecordId, target.providerRecordId)

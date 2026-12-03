@@ -293,7 +293,8 @@ export class ProviderNativeSelectionHost {
       let chosen: BoundSelection | undefined;
       for (const selector of selectors) {
         if (typeof selector !== 'string' || !selector) continue;
-        if (!resolveProviderNativeVariant(catalog, selector)) continue;
+        // Adoption needs a target this runtime knows, including a renamed model's previous ID.
+        if (!resolveProviderNativeVariant(catalog, selector) && !this.runtime.retiredTarget(selector)) continue;
         const bound = this.bind({ value: selector }, catalog, config, state, registry);
         if (bound.target) { chosen = bound; break; }
       }
@@ -382,6 +383,9 @@ export class ProviderNativeSelectionHost {
       const variant = resolveProviderNativeVariant(catalog, candidate);
       if (variant) { found.push({ kind: 'model', providerRecordId: variant.providerRecordId, modelRecordId: variant.modelRecordId,
         ...(variant.effort === undefined ? {} : { effort: variant.effort }) }); continue; }
+      // A renamed model still answers its previous readable ID.
+      const retired = this.runtime.retiredTarget(candidate);
+      if (retired) { found.push(retired); continue; }
       const index = indexOf(candidate);
       if (index !== undefined && registry.reserved.includes(index)) { native.push(candidate); continue; }
       const owner = index === undefined ? undefined : Object.entries(registry.assignments).find(([, assigned]) => assigned === index)?.[0];
@@ -398,6 +402,12 @@ export class ProviderNativeSelectionHost {
       if (owner || this.customLooking(candidate, registry)) fail('selection-unavailable', 'The selected custom model identity is unavailable; reselect it.');
       native.push(candidate);
     }
+    // A readable model ID changes when the model is renamed, so a page or pending intent can resend
+    // the old spelling beside the current enum. An unresolvable string cannot own a published ID, so
+    // the enum stays authoritative; a published selector naming another model still conflicts below.
+    if (found.length && native.length && found.every((item) => sameTarget(item, found[0]))
+      && native.every((item) => typeof item === 'string'))
+      native.length = 0;
     if (found.length && (native.length || found.some((item) => !sameTarget(item, found[0]))))
       fail('selection-conflict', 'Native selector aliases disagree about the selected model.');
     const target = found[0];
@@ -406,6 +416,7 @@ export class ProviderNativeSelectionHost {
     const aliases = new Set(values.map(String));
     if (target) {
       for (const alias of stableAliases(target)) aliases.add(alias);
+      for (const alias of this.runtime.knownAliases(target)) aliases.add(alias);
       for (const item of catalog.variants) if (sameTarget(target, item)) {
         [item.identityName, item.catalogId, `models/${item.catalogId}`, item.placeholderId, `models/${item.placeholderId}`, String(item.placeholderValue)].forEach((alias) => aliases.add(alias));
       }
@@ -416,6 +427,16 @@ export class ProviderNativeSelectionHost {
   }
   private savedBinding(saved: SessionModelSnapshot, registry: Registry): BoundSelection {
     const target = targetOf(saved), aliases = new Set(stableAliases(target));
+    // Model IDs are readable now, so a stored mirror must match the catalog's current spellings.
+    try {
+      for (const item of this.runtime.nativeCatalog().variants)
+        if (sameTarget(target, item))
+          [item.catalogId, `models/${item.catalogId}`, item.identityName].forEach((alias) => aliases.add(alias));
+      // A renamed model keeps answering its previous readable ID for this same mirror.
+      for (const alias of this.runtime.knownAliases(target)) aliases.add(alias);
+    } catch {
+      // An unreadable catalog is reported where the generation is resolved.
+    }
     for (const [name, index] of Object.entries(registry.assignments)) if ([...aliases].some((alias) => equalId(alias, name)) && !registry.reserved.includes(index))
       [String(1000 + index), `MODEL_PLACEHOLDER_M${index}`, `models/MODEL_PLACEHOLDER_M${index}`].forEach((alias) => aliases.add(alias));
     return { target, aliases, selection: { value: stableAliases(target)[0], ...(target.effort === undefined ? {} : { effort: target.effort }) } };
@@ -423,7 +444,14 @@ export class ProviderNativeSelectionHost {
   private customLooking(value: string | number, registry: Registry): boolean {
     const index = indexOf(value);
     if (index !== undefined) return !registry.reserved.includes(index);
-    return typeof value === 'string' && /^(?:models\/)?(?:custom-|record-|MODEL_PLACEHOLDER_M)/i.test(value);
+    if (typeof value !== 'string') return false;
+    if (/^(?:models\/)?(?:custom-|record-|MODEL_PLACEHOLDER_M)/i.test(value)) return true;
+    // Readable catalog IDs carry no prefix, so ownership comes from the published catalog itself.
+    try {
+      return !!resolveProviderNativeVariant(this.runtime.nativeCatalog(), value);
+    } catch {
+      return false;
+    }
   }
   private registry(): Registry {
     try {

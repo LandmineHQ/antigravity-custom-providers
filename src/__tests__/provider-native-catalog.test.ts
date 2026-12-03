@@ -12,6 +12,7 @@ const P2 = '10000000-0000-4000-8000-000000000002';
 const M1 = '20000000-0000-4000-8000-000000000001';
 const M2 = '20000000-0000-4000-8000-000000000002';
 const family = `custom-${M1}`;
+const visible = 'upstream-chat';
 
 function fixture(): ProviderConfig {
   return {
@@ -81,8 +82,8 @@ describe('provider native effort catalog', () => {
         defaultThinkingSuffix: 'high',
       },
     });
-    expect(Object.keys(modelMap(result))).toEqual([`${family}-low`, `${family}-high`]);
-    expect(modelMap(result)[`${family}-low`]).toMatchObject({
+    expect(Object.keys(modelMap(result))).toEqual([`${visible}-low`, `${visible}-high`]);
+    expect(modelMap(result)[`${visible}-low`]).toMatchObject({
       displayName: 'Chat (Low)',
       model: 'MODEL_PLACEHOLDER_M400',
       maxTokens: 200000,
@@ -93,11 +94,11 @@ describe('provider native effort catalog', () => {
       supportedMimeTypes: { 'image/png': true, 'text/plain': true },
     });
     expect(modelMap(result)).not.toHaveProperty(family);
-    expect(modelMap(result)[`${family}-low`]).not.toHaveProperty('isCustom');
-    expect(sortIds(result)).toEqual([`${family}-low`, `${family}-high`]);
+    expect(modelMap(result)[`${visible}-low`]).not.toHaveProperty('isCustom');
+    expect(sortIds(result)).toEqual([`${visible}-low`, `${visible}-high`]);
     expect(result.roles).toEqual({
-      orchestrators: [family],
-      executors: [family],
+      orchestrators: [family, visible],
+      executors: [family, visible],
     });
     expect(result.variants.map((variant) => [variant.effort, variant.wireEffort])).toEqual([
       ['low', 'provider-low'],
@@ -185,13 +186,13 @@ describe('provider native effort catalog', () => {
     config.providers.first.models[0].reasoningEfforts = reasoning;
     delete config.providers.first.models[0].defaultReasoningEffort;
     const result = buildProviderNativeCatalog(config, identities(config));
-    expect(Object.keys(modelMap(result))).toEqual([family]);
+    expect(Object.keys(modelMap(result))).toEqual([visible]);
     expect(result.variants[0]).toMatchObject({ identityName: `models/record-${M1}`, omitReasoningEffort: true });
     expect(result.variants[0]).not.toHaveProperty('effort');
     expect(result.variants[0]).not.toHaveProperty('wireEffort');
-    expect(modelMap(result)[family].supportsThinking).toBe(false);
+    expect(modelMap(result)[visible].supportsThinking).toBe(false);
     expect(result.catalog).not.toHaveProperty('groupedModels');
-    expect(result.roles.orchestrators).toEqual([family]);
+    expect(result.roles.orchestrators).toEqual([family, visible]);
   });
 
   it('retains off omission and minimal wire values and publishes both native roles for every declared effort', () => {
@@ -203,8 +204,8 @@ describe('provider native effort catalog', () => {
     expect(result.variants[0]).not.toHaveProperty('wireEffort');
     expect(result.variants[1]).toMatchObject({ effort: 'minimal', wireEffort: 'tiny', omitReasoningEffort: false });
     expect(result.roles).toEqual({
-      orchestrators: [family],
-      executors: [family],
+      orchestrators: [family, visible],
+      executors: [family, visible],
     });
     expect(result.diagnostics).toEqual([]);
     expect((result.catalog.groupedModels as Record<string, unknown>)[family]).toMatchObject({
@@ -226,8 +227,8 @@ describe('provider native effort catalog', () => {
       model.nativeRoles = [role];
       const result = buildProviderNativeCatalog(config, identities(config));
       expect(result.roles).toEqual({
-        orchestrators: role === 'orchestrator' ? [family] : [],
-        executors: role === 'executor' ? [family] : [],
+        orchestrators: role === 'orchestrator' ? [family, visible] : [],
+        executors: role === 'executor' ? [family, visible] : [],
       });
       expect(result.diagnostics).toEqual([]);
       expect(new Set(result.variants.map((variant) => variant.placeholderId)).size).toBe(efforts.length);
@@ -266,11 +267,11 @@ describe('provider native effort catalog', () => {
     const config = fixture();
     const allocated = identities(config).slice(0, 1);
     const result = buildProviderNativeCatalog(config, allocated);
-    expect(Object.keys(modelMap(result))).toEqual([`${family}-low`]);
+    expect(Object.keys(modelMap(result))).toEqual([`${visible}-low`]);
     expect(result.variants).toHaveLength(1);
-    expect(sortIds(result)).toEqual([`${family}-low`]);
-    expect(result.roles.executors).toEqual([family]);
-    expect(resolveProviderNativeVariant(result, `${family}-high`)).toBeUndefined();
+    expect(sortIds(result)).toEqual([`${visible}-low`]);
+    expect(result.roles.executors).toEqual([family, visible]);
+    expect(resolveProviderNativeVariant(result, `${visible}-high`)).toBeUndefined();
     expect((result.catalog.groupedModels as Record<string, unknown>)[family]).toMatchObject({
       supportedThinkingLevels: [{ thinkingSuffix: 'low', thinkingDisplayName: 'Low' }],
       defaultThinkingSuffix: 'low',
@@ -294,7 +295,7 @@ describe('provider native effort catalog', () => {
           placeholderValue: allocated[0].placeholderValue,
         };
       const result = buildProviderNativeCatalog(config, allocated);
-      expect(resolveProviderNativeVariant(result, `${family}-low`)).toBeUndefined();
+      expect(resolveProviderNativeVariant(result, `${visible}-low`)).toBeUndefined();
       expect(
         result.diagnostics.some(({ code }) => code === 'identity-unavailable' || code === 'identity-collision'),
       ).toBe(true);
@@ -314,8 +315,8 @@ describe('provider native effort catalog', () => {
       return copy;
     });
     const result = buildProviderNativeCatalog(config, allocated);
-    expect(modelMap(result)[`${family}-low`].model).toBe('MODEL_PLACEHOLDER_M400');
-    expect(resolveProviderNativeVariant(result, 1400)?.catalogId).toBe(`${family}-low`);
+    expect(modelMap(result)[`${visible}-low`].model).toBe('MODEL_PLACEHOLDER_M400');
+    expect(resolveProviderNativeVariant(result, 1400)?.catalogId).toBe(`${visible}-low`);
   });
 
   it('filters disabled models, disabled providers, unavailable endpoints, and empty providers before allocation', () => {
@@ -368,11 +369,11 @@ describe('provider native effort catalog', () => {
     expect((result.catalog.grouped_models as Record<string, unknown>)[family]).toEqual(
       (result.catalog.groupedModels as Record<string, unknown>)[family],
     );
-    expect(sortIds(result)).toEqual(['native', `${family}-low`, `${family}-high`]);
+    expect(sortIds(result)).toEqual(['native', `${visible}-low`, `${visible}-high`]);
     expect((result.catalog.agentModelSorts as { private: number }[])[0].private).toBe(4);
     expect(result.catalog.availableModels).toEqual([
-      expect.objectContaining({ name: `models/${family}-low`, inputTokenLimit: 200000, outputTokenLimit: 16000 }),
-      expect.objectContaining({ name: `models/${family}-high` }),
+      expect.objectContaining({ name: `models/${visible}-low`, inputTokenLimit: 200000, outputTokenLimit: 16000 }),
+      expect.objectContaining({ name: `models/${visible}-high` }),
       upstream.availableModels[0],
     ]);
     (result.catalog.futureMetadata as { nested: string[] }).nested.push('result only');
@@ -385,21 +386,21 @@ describe('provider native effort catalog', () => {
     (mode) => {
       const config = fixture();
       let upstream: Record<string, unknown> = {};
-      if (mode === 'model-key') upstream = { models: { [`${family}-low`]: { displayName: 'Official' } } };
+      if (mode === 'model-key') upstream = { models: { [`${visible}-low`]: { displayName: 'Official' } } };
       if (mode === 'family-key') upstream = { groupedModels: { [family]: { displayName: 'Official' } } };
       if (mode === 'snake-group-key') upstream = { grouped_models: { [family]: { displayName: 'Official' } } };
-      if (mode === 'array-name') upstream = { available_models: [{ name: `models/${family}-low`, original: true }] };
+      if (mode === 'array-name') upstream = { available_models: [{ name: `models/${visible}-low`, original: true }] };
       if (mode === 'numeric-enum') upstream = { models: { official: { model: 1400 } } };
       if (mode === 'named-enum') upstream = { models: { official: { model: 'MODEL_PLACEHOLDER_M400' } } };
       const original = structuredClone(upstream);
       const result = buildProviderNativeCatalog(config, identities(config), upstream);
-      expect(resolveProviderNativeVariant(result, `${family}-low`)).toBeUndefined();
+      expect(resolveProviderNativeVariant(result, `${visible}-low`)).toBeUndefined();
       expect(resolveProviderNativeVariant(result, 1400)).toBeUndefined();
       expect(
         result.diagnostics.some(({ code }) => code === 'native-id-collision' || code === 'identity-collision'),
       ).toBe(true);
       expect(upstream).toEqual(original);
-      if (mode === 'model-key') expect(modelMap(result)[`${family}-low`]).toEqual({ displayName: 'Official' });
+      if (mode === 'model-key') expect(modelMap(result)[`${visible}-low`]).toEqual({ displayName: 'Official' });
       if (mode === 'family-key')
         expect((result.catalog.groupedModels as Record<string, unknown>)[family]).toEqual({ displayName: 'Official' });
       if (mode === 'array-name') expect(result.catalog.available_models).toContainEqual(original.available_models[0]);
@@ -410,6 +411,7 @@ describe('provider native effort catalog', () => {
     const config = fixture();
     const model = config.providers.first.models[0];
     model.id = 'claude-gemini-vision-thinking';
+    const visible = model.id;
     model.reasoningEfforts = false;
     delete model.defaultReasoningEffort;
     delete model.contextWindow;
@@ -417,7 +419,7 @@ describe('provider native effort catalog', () => {
     delete model.input;
     delete model.nativeRoles;
     let result = buildProviderNativeCatalog(config, identities(config));
-    const entry = modelMap(result)[family];
+    const entry = modelMap(result)[visible];
     expect(entry).toMatchObject({
       supportsThinking: false,
       supportsImages: false,
@@ -429,7 +431,7 @@ describe('provider native effort catalog', () => {
     expect(result.roles).toEqual({ orchestrators: [], executors: [] });
     model.input = ['image'];
     result = buildProviderNativeCatalog(config, identities(config));
-    expect(modelMap(result)[family].supportedMimeTypes).toEqual({
+    expect(modelMap(result)[visible].supportedMimeTypes).toEqual({
       'image/png': true,
       'image/jpeg': true,
       'image/webp': true,
@@ -437,6 +439,6 @@ describe('provider native effort catalog', () => {
     });
     model.input = [];
     result = buildProviderNativeCatalog(config, identities(config));
-    expect(modelMap(result)[family].supportedMimeTypes).toEqual({});
+    expect(modelMap(result)[visible].supportedMimeTypes).toEqual({});
   });
 });

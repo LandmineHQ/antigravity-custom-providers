@@ -100,8 +100,10 @@ describe('verified native frontend patch', () => {
     const options = published.variants.map((variant) => ({ value: variant.placeholderValue, modelId: variant.catalogId }));
     for (const role of ['orchestrator', 'executor'])
       expect(Array.from(f.context.filterRoles(options, role, published.roles))).toEqual(options);
-    expect(published.roles.orchestrators).toHaveLength(1);
-    expect(published.roles.executors).toHaveLength(1);
+    // Both the stable family and the readable base are advertised, so ZW keeps the model when the
+    // catalog moves from UUID IDs to model-derived ones.
+    expect(published.roles.orchestrators).toEqual(['custom-20000000-0000-4000-8000-000000000001', 'upstream-fixture']);
+    expect(published.roles.executors).toEqual(['custom-20000000-0000-4000-8000-000000000001', 'upstream-fixture']);
     delete config.providers.fixture.models[0].nativeRoles;
     const ordinaryOnly = buildProviderNativeCatalog(config, identities);
     expect(Array.from(f.context.filterRoles(options, 'executor', ordinaryOnly.roles))).toEqual([]);

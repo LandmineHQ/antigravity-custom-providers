@@ -39,6 +39,12 @@ export interface ProviderNativeCatalog {
     roles: OrchestratorRoleIds;
     diagnostics: ProviderNativeCatalogDiagnostic[];
 }
+/**
+ * Model IDs are user-visible: the swarm board and subagent rows print them verbatim, so they are
+ * derived from the model name. Anything outside the native ID alphabet is folded to a dash, and an
+ * empty or purely numeric result keeps the stable UUID form.
+ */
+export declare function readableFamilyId(model: ProviderModel): string;
 /** Enumerate before allocating identities. No identity allocation, credential access, or config I/O occurs here. */
 export declare function enumerateNativeVariants(config: ProviderConfig): NativeVariantSpec[];
 /** Project only variants with unambiguous allocated native identities, preserving every upstream field. */

@@ -205,7 +205,7 @@ When at least one enabled model opts in, the local proxy intercepts `/v1internal
 
 This pinning means the account's experiment flags come from Cloud Code rather than the AICode gateway while custom roles are active. Both sources return the same experiment shape, and the Cloud Code response observed in this repository's testing carried the larger flag set (707 versus 507 entries).
 
-Status: on standalone 2.37.0 with an AICode-routed account, saving `nativeRoles` made the models appear in both the local and the **Remote Control** Orchestrator dropdown, and a remote turn then ran against the chosen provider. That was verified live for two consecutive turns. Remote Control never runs the local preload relay, so a root cascade now adopts its own selector into the session mirror; descendant cascades still refuse to borrow an ancestor mirror. See [the investigation record](remote-role-sync-investigation.zh.md).
+Status: on standalone 2.37.0 with an AICode-routed account, saving `nativeRoles` made the models appear in both the local and the **Remote Control** Orchestrator dropdown, and a remote turn then ran against the chosen provider. The published model IDs are derived from the model ID (`DeepSeek-V4.1-Flash-max`), so the swarm board and subagent rows, which print the raw ID, stay readable; the stable UUID alias is still accepted for selections made before this change. That was verified live for two consecutive turns. Remote Control never runs the local preload relay, so a root cascade now adopts its own selector into the session mirror; descendant cascades still refuse to borrow an ancestor mirror. See [the investigation record](remote-role-sync-investigation.zh.md).
 
 ## Compaction threshold
 
