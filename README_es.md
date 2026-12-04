@@ -6,7 +6,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/vahapogut/antigravity-add-model/actions/workflows/ci.yml"><img src="https://github.com/vahapogut/antigravity-add-model/actions/workflows/ci.yml/badge.svg?branch=main" alt="CI"></a>
+  <a href="https://github.com/LandmineHQ/antigravity-custom-providers/actions/workflows/ci.yml"><img src="https://github.com/LandmineHQ/antigravity-custom-providers/actions/workflows/ci.yml/badge.svg?branch=main" alt="CI"></a>
   <a href="#instalación"><img src="https://img.shields.io/badge/Node.js-22.13%2B-339933?logo=nodedotjs&logoColor=white" alt="Node.js 22.13 o posterior"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/License-Apache--2.0-2563eb" alt="Licencia Apache 2.0"></a>
 </p>
@@ -20,7 +20,7 @@
   <a href="#añadir-modelos">Añadir modelos</a> ·
   <a href="#añadir-modelos">Añadir modelos</a> ·
   <a href="#documentación-y-contribuciones">Documentación</a> ·
-  <a href="https://github.com/vahapogut/antigravity-add-model/issues">Ayuda</a>
+  <a href="https://github.com/LandmineHQ/antigravity-custom-providers/issues">Ayuda</a>
 </p>
 
 Añade API externas y modelos locales junto a los modelos integrados de Antigravity. Configúralos en el administrador y selecciona cada modelo en el chat. El proxy local envía las solicitudes directamente al endpoint configurado para cada modelo.
@@ -62,7 +62,7 @@ Los catálogos de proveedores como OpenRouter pueden ofrecer cientos de modelos.
 Necesitas Git, **Node.js 22.13 o posterior** y la aplicación de Antigravity que quieras configurar.
 
 ```sh
-git clone https://github.com/vahapogut/antigravity-add-model.git
+git clone https://github.com/LandmineHQ/antigravity-custom-providers.git
 cd antigravity-add-model
 npm ci --ignore-scripts
 npm run build
@@ -166,7 +166,7 @@ npm test
 npm run lint
 ```
 
-Las pruebas de CI usan proveedores locales simulados e instalaciones aisladas en Windows, macOS y Linux. No validan todas las credenciales reales ni todas las versiones de Antigravity. Las contribuciones deben incluir pruebas relevantes y la compilación actualizada. Para informar de un fallo, [abre una incidencia](https://github.com/vahapogut/antigravity-add-model/issues) con el tipo y versión de aplicación, sistema operativo y diagnóstico sin secretos.
+Las pruebas de CI usan proveedores locales simulados e instalaciones aisladas en Windows, macOS y Linux. No validan todas las credenciales reales ni todas las versiones de Antigravity. Las contribuciones deben incluir pruebas relevantes y la compilación actualizada. Para informar de un fallo, [abre una incidencia](https://github.com/LandmineHQ/antigravity-custom-providers/issues) con el tipo y versión de aplicación, sistema operativo y diagnóstico sin secretos.
 
 ## Licencia y créditos
 

@@ -6,7 +6,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/vahapogut/antigravity-add-model/actions/workflows/ci.yml"><img src="https://github.com/vahapogut/antigravity-add-model/actions/workflows/ci.yml/badge.svg?branch=main" alt="CI"></a>
+  <a href="https://github.com/LandmineHQ/antigravity-custom-providers/actions/workflows/ci.yml"><img src="https://github.com/LandmineHQ/antigravity-custom-providers/actions/workflows/ci.yml/badge.svg?branch=main" alt="CI"></a>
   <a href="#installation"><img src="https://img.shields.io/badge/Node.js-22.13%2B-339933?logo=nodedotjs&logoColor=white" alt="Node.js 22.13 or newer"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/License-Apache--2.0-2563eb" alt="Apache License 2.0"></a>
 </p>
@@ -20,7 +20,7 @@
   <a href="#quick-links">Quick links</a> ·
   <a href="#screenshots">Screenshots</a> ·
   <a href="#documentation">Documentation</a> ·
-  <a href="https://github.com/vahapogut/antigravity-add-model/issues/new">Report an issue</a>
+  <a href="https://github.com/LandmineHQ/antigravity-custom-providers/issues/new">Report an issue</a>
 </p>
 
 ---
@@ -37,7 +37,7 @@ Add external API providers and local models alongside Antigravity's built-in mod
 | [Installation](#installation) | [Add your first model](#add-your-first-model) | [Troubleshooting and recovery](#updates-diagnostics-and-recovery) |
 | [Add your first model](#add-your-first-model) | [YAML setup (Simplified Chinese)](README_zh.md#添加你的第一个模型) | [Supported app versions and layouts](docs/compatibility.md) |
 | [Providers and model catalogs](docs/providers.md) | [Legacy JSON configuration](docs/configuration.md) | [Changelog](CHANGELOG.md) |
-| [Development and contributing](#development-and-contributing) | [Google account setup](docs/configuration.md#google-cloud-code-account-pools) | [Browse existing issues](https://github.com/vahapogut/antigravity-add-model/issues) |
+| [Development and contributing](#development-and-contributing) | [Google account setup](docs/configuration.md#google-cloud-code-account-pools) | [Browse existing issues](https://github.com/LandmineHQ/antigravity-custom-providers/issues) |
 | [Antigravity IDE setup](docs/ide.md) | [Source-based feature comparison](docs/feature-parity.md) | [IDE status and restore](docs/ide.md#status-and-recovery) |
 | [Cloudflare setup wizard](docs/workers-ai-setup.md) | [Model retry behavior](docs/providers.md#retry-behavior) | [Local proxy security](docs/compatibility.md#local-proxy-trust-boundary) |
 
@@ -96,7 +96,7 @@ Historical model editor for the JSON-mode manager.
 You need the **standalone Antigravity desktop app**, Git, and **Node.js 22.13 or newer**.
 
 ```sh
-git clone https://github.com/vahapogut/antigravity-add-model.git
+git clone https://github.com/LandmineHQ/antigravity-custom-providers.git
 cd antigravity-add-model
 npm ci --ignore-scripts
 npm run build
@@ -285,7 +285,7 @@ npm run lint
 
 CI runs on Windows, macOS, and Linux using local provider fixtures and isolated installation packages. It does not validate live provider credentials or every future Antigravity release.
 
-For a new provider, start with [the desktop preset catalog](src/providers.ts) and [protocol registry](src/proxy/registry.ts). Changes should include relevant tests and rebuilt desktop output. Pull requests are welcome; [open an issue](https://github.com/vahapogut/antigravity-add-model/issues) for reproducible bugs, with your app type/version, OS, and diagnostics.
+For a new provider, start with [the desktop preset catalog](src/providers.ts) and [protocol registry](src/proxy/registry.ts). Changes should include relevant tests and rebuilt desktop output. Pull requests are welcome; [open an issue](https://github.com/LandmineHQ/antigravity-custom-providers/issues) for reproducible bugs, with your app type/version, OS, and diagnostics.
 
 ## License and credits
 

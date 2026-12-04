@@ -6,7 +6,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/vahapogut/antigravity-add-model/actions/workflows/ci.yml"><img src="https://github.com/vahapogut/antigravity-add-model/actions/workflows/ci.yml/badge.svg?branch=main" alt="CI"></a>
+  <a href="https://github.com/LandmineHQ/antigravity-custom-providers/actions/workflows/ci.yml"><img src="https://github.com/LandmineHQ/antigravity-custom-providers/actions/workflows/ci.yml/badge.svg?branch=main" alt="CI"></a>
   <a href="#installation"><img src="https://img.shields.io/badge/Node.js-22.13%2B-339933?logo=nodedotjs&logoColor=white" alt="Node.js 22.13 или новее"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/License-Apache--2.0-2563eb" alt="Лицензия Apache 2.0"></a>
 </p>
@@ -20,7 +20,7 @@
   <a href="#quick-links">Быстрые ссылки</a> ·
   <a href="#screenshots">Скриншоты</a> ·
   <a href="#documentation">Документация</a> ·
-  <a href="https://github.com/vahapogut/antigravity-add-model/issues/new">Сообщить о проблеме</a>
+  <a href="https://github.com/LandmineHQ/antigravity-custom-providers/issues/new">Сообщить о проблеме</a>
 </p>
 
 ---
@@ -41,7 +41,7 @@
 | [Установка](#installation) | [Добавление первой модели](#add-your-first-model) | [Диагностика и восстановление](#updates-diagnostics-and-recovery) |
 | [Добавление первой модели](#add-your-first-model) | [Настройка YAML (简体中文)](README_zh.md#添加你的第一个模型) | [Поддерживаемые версии и структура приложения](docs/compatibility.md) |
 | [Провайдеры и каталоги моделей](docs/providers.md) | [Настройка моделей](docs/configuration.md) | [История изменений](CHANGELOG.md) |
-| [Разработка и участие в проекте](#development-and-contributing) | [Настройка аккаунтов Google](docs/configuration.md#google-cloud-code-account-pools) | [Существующие обращения](https://github.com/vahapogut/antigravity-add-model/issues) |
+| [Разработка и участие в проекте](#development-and-contributing) | [Настройка аккаунтов Google](docs/configuration.md#google-cloud-code-account-pools) | [Существующие обращения](https://github.com/LandmineHQ/antigravity-custom-providers/issues) |
 | [Настройка Antigravity IDE](docs/ide.md) | [Сравнение возможностей по исходному коду](docs/feature-parity.md) | [Состояние IDE и восстановление](docs/ide.md#status-and-recovery) |
 | [Мастер настройки Cloudflare](docs/workers-ai-setup.md) | [Повторные попытки](docs/providers.md#retry-behavior) | [Безопасность локального прокси](docs/compatibility.md#local-proxy-trust-boundary) |
 
@@ -113,7 +113,7 @@
 Вам понадобятся **отдельное настольное приложение Antigravity**, Git и **Node.js 22.13 или новее**.
 
 ```sh
-git clone https://github.com/vahapogut/antigravity-add-model.git
+git clone https://github.com/LandmineHQ/antigravity-custom-providers.git
 cd antigravity-add-model
 npm ci --ignore-scripts
 npm run build
@@ -302,7 +302,7 @@ npm run lint
 
 CI выполняется в Windows, macOS и Linux с локальными тестовыми провайдерами и изолированными установочными пакетами. Он не проверяет реальные учётные данные провайдеров и каждую будущую версию Antigravity.
 
-При добавлении нового провайдера начните с [каталога предустановок настольного приложения](src/providers.ts) и [реестра протоколов](src/proxy/registry.ts). Изменения должны включать соответствующие тесты и пересобранные файлы настольного дополнения. Pull request приветствуются; для воспроизводимых ошибок [откройте issue](https://github.com/vahapogut/antigravity-add-model/issues), указав тип и версию приложения, ОС и диагностические данные.
+При добавлении нового провайдера начните с [каталога предустановок настольного приложения](src/providers.ts) и [реестра протоколов](src/proxy/registry.ts). Изменения должны включать соответствующие тесты и пересобранные файлы настольного дополнения. Pull request приветствуются; для воспроизводимых ошибок [откройте issue](https://github.com/LandmineHQ/antigravity-custom-providers/issues), указав тип и версию приложения, ОС и диагностические данные.
 
 <a id="license-and-credits"></a>
 

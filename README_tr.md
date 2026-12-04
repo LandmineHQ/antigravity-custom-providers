@@ -6,7 +6,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/vahapogut/antigravity-add-model/actions/workflows/ci.yml"><img src="https://github.com/vahapogut/antigravity-add-model/actions/workflows/ci.yml/badge.svg?branch=main" alt="CI"></a>
+  <a href="https://github.com/LandmineHQ/antigravity-custom-providers/actions/workflows/ci.yml"><img src="https://github.com/LandmineHQ/antigravity-custom-providers/actions/workflows/ci.yml/badge.svg?branch=main" alt="CI"></a>
   <a href="#installation"><img src="https://img.shields.io/badge/Node.js-22.13%2B-339933?logo=nodedotjs&logoColor=white" alt="Node.js 22.13 veya üzeri"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/License-Apache--2.0-2563eb" alt="Apache Lisansı 2.0"></a>
 </p>
@@ -20,7 +20,7 @@
   <a href="#quick-links">Hızlı bağlantılar</a> ·
   <a href="#screenshots">Ekran görüntüleri</a> ·
   <a href="#documentation">Dokümantasyon</a> ·
-  <a href="https://github.com/vahapogut/antigravity-add-model/issues/new">Sorun bildir</a>
+  <a href="https://github.com/LandmineHQ/antigravity-custom-providers/issues/new">Sorun bildir</a>
 </p>
 
 ---
@@ -41,7 +41,7 @@ Bu belge Türkçedir. Bağlantı verilen ayrıntılı teknik rehberler İngilizc
 | [Kurulum](#installation) | [İlk modelini ekle](#add-your-first-model) | [Sorun giderme ve kurtarma](#updates-diagnostics-and-recovery) |
 | [İlk modelini ekle](#add-your-first-model) | [YAML kurulumu (简体中文)](README_zh.md#添加你的第一个模型) | [Desteklenen sürümler ve kurulum yapıları](docs/compatibility.md) |
 | [Sağlayıcılar ve model katalogları](docs/providers.md) | [Model yapılandırması](docs/configuration.md) | [Değişiklik günlüğü](CHANGELOG.md) |
-| [Geliştirme ve katkı](#development-and-contributing) | [Google hesap kurulumu](docs/configuration.md#google-cloud-code-account-pools) | [Açılmış sorunlar](https://github.com/vahapogut/antigravity-add-model/issues) |
+| [Geliştirme ve katkı](#development-and-contributing) | [Google hesap kurulumu](docs/configuration.md#google-cloud-code-account-pools) | [Açılmış sorunlar](https://github.com/LandmineHQ/antigravity-custom-providers/issues) |
 | [Antigravity IDE kurulumu](docs/ide.md) | [Kaynak koda dayalı özellik karşılaştırması](docs/feature-parity.md) | [IDE durumu ve geri yükleme](docs/ide.md#status-and-recovery) |
 | [Cloudflare kurulum sihirbazı](docs/workers-ai-setup.md) | [Yeniden deneme davranışı](docs/providers.md#retry-behavior) | [Yerel proxy güvenliği](docs/compatibility.md#local-proxy-trust-boundary) |
 
@@ -113,7 +113,7 @@ Sağlayıcı ve model ayarla, API biçimi seç veya kullanılabilir modelleri ke
 **Bağımsız Antigravity masaüstü uygulaması**, Git ve **Node.js 22.13 veya üzeri** gerekir.
 
 ```sh
-git clone https://github.com/vahapogut/antigravity-add-model.git
+git clone https://github.com/LandmineHQ/antigravity-custom-providers.git
 cd antigravity-add-model
 npm ci --ignore-scripts
 npm run build
@@ -300,7 +300,7 @@ npm run lint
 
 CI; yerel test sağlayıcıları ve ayrı kurulum paketleri kullanarak Windows, macOS ve Linux üzerinde çalışır. Gerçek sağlayıcı kimlik bilgilerini veya gelecekteki tüm Antigravity sürümlerini doğrulamaz.
 
-Yeni bir sağlayıcı eklemek için [masaüstü sağlayıcı kataloğundan](src/providers.ts) ve [protokol kaydından](src/proxy/registry.ts) başla. Değişiklikler ilgili testleri ve yeniden derlenmiş masaüstü çıktısını içermelidir. Pull request gönderebilirsin; tekrarlanabilir hatalar için uygulama türünü/sürümünü, işletim sistemini ve tanılama bilgilerini ekleyerek [issue aç](https://github.com/vahapogut/antigravity-add-model/issues).
+Yeni bir sağlayıcı eklemek için [masaüstü sağlayıcı kataloğundan](src/providers.ts) ve [protokol kaydından](src/proxy/registry.ts) başla. Değişiklikler ilgili testleri ve yeniden derlenmiş masaüstü çıktısını içermelidir. Pull request gönderebilirsin; tekrarlanabilir hatalar için uygulama türünü/sürümünü, işletim sistemini ve tanılama bilgilerini ekleyerek [issue aç](https://github.com/LandmineHQ/antigravity-custom-providers/issues).
 
 <a id="license-and-credits"></a>
 
