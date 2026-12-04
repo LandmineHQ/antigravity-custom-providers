@@ -582,3 +582,12 @@ provider ID 和上游 model ID 分开存；内部引用应使用结构化 `{prov
 | 禁用模型与旧会话 | 临时禁用模型记录后，已有会话镜像仍保留，但禁用期间暂停新的模型调用，提示重新选择或重新启用；重新启用后可继续使用原镜像，已发出的请求不打断 | 禁用状态作为每次新调用前检查的当前状态，不冻结于会话镜像；不因禁用而自动换模型。此规则与模型删除、provider 删除分别处理 |
 | 高级设置界面 | 自定义请求头、额外请求参数、超时和同模型重试放在 provider／模型所属的折叠高级设置区域，默认收起；本机与 Remote Control 均可编辑 | 字段归属与覆盖规则保持清晰，秘密请求头仍须脱敏并独立保护 |
 | 配置导入导出 | 支持完整 YAML 配置导入导出，也支持单独导出／交换 provider 及其模型；完整配置包含模型、角色和映射。导出默认不含已保存密钥，导入先展示预览，经用户确认后再提交 | 默认合并导入，按记录 UUID 匹配更新，保留导入文件未包含的现有记录；预览时可切换替换模式，必须先列出将删除的内容再确认。UUID 冲突、跨 provider 引用和凭据缺失需在预览中明确展示 |
+
+## 仓库清理与保留面（2026-12-03）
+
+前端补丁移除后，本仓库只承担「补丁＋代理＋配置」三件事，因此按运行时可达性做了一次删除：以部署清单（`scripts/deploy.mjs` 的 `REQUIRED_BUILD_FILES`）加上 CLI／IDE／MCP 入口为根，编译产物的 import 闭包为 62/86，其余 24 个模块删除。
+
+- 删除：`src/main.ts`、`preload.ts`、`ipcHandlers.ts`、`utils.ts`、`tray.ts`、`menu.ts`、`updater.ts`、`storage.ts`、`loadingOverlay.ts`、`customScheme.ts`、`languageServer.ts`、`paths.ts`、`constants.ts`、`keybindings.ts`、`services/settingsService.ts`、`ideInstall/*`，以及托盘图标与 `dist` 对应产物。这些是 origin 自带的 Electron 外壳；仓库没有 electron 依赖，`package.json` 也移除了 `main` 字段，它们在本架构中不可达。
+- 保留：`proxy`、`provider*`、`desktop/customIpc/customPreload`、`modelManagement/modelStore/modelActions/providers`（旧 JSON 模式与迁移来源）、`standaloneService/browserLauncher/modelDelegation`（CLI 与 MCP）、`workersAiSetup`、`diagnostics/generationProbe`、`scripts/ide.mjs` 与 `scripts/ide-mcp.mjs`（IDE 适配）。
+- 兼容面未变：桌面端补丁、IDE 适配器、`proxy:start` CLI、`ide:mcp`、`workers-ai:setup`、`model:mcp` 全部仍由各自入口驱动；`doctor` 与 integration smoke 在删除后通过。
+- CI 同步移除已不存在的 `gateway:*` 步骤。

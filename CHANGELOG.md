@@ -14,6 +14,13 @@ Release history preserved from the project README. Historical entries describe t
 - The addon no longer patches the language server's embedded web UI. `scripts/native-frontend-patch.mjs`, `scripts/native-selection-patch.mjs`, the `--web_bundle_path` swap and the `native-web-bundle.zip` are gone, so an Antigravity update never needs minified frontend anchors re-verified: the patch surface is back to `app.whenReady()`, `startLanguageServer` and the preload append, which survived earlier upgrades.
 - Consequences, stated plainly: the picker shows a saved model on its next catalog fetch instead of updating in place, and there is no host-side proof of which model a conversation selected. Requests resolve from their own published selector, as in the original version-agnostic integration. Orchestrator/Executor roles keep working because the proxy lists every variant ID in the `orchestrator-model-roles` flag, which the native filter matches after stripping the effort suffix.
 
+### Unreleased — Repository cleanup
+
+- Removed the unused Electron shell the fork inherited from the upstream repository: `src/main.ts`, `preload.ts`, `ipcHandlers.ts`, `utils.ts`, `tray.ts`, `menu.ts`, `updater.ts`, `storage.ts`, `loadingOverlay.ts`, `customScheme.ts`, `languageServer.ts`, `paths.ts`, `constants.ts`, `keybindings.ts`, `services/settingsService.ts` and `ideInstall/*`, plus their compiled output and the tray icons. The package has no `electron` dependency and no `main` field any more, so none of it was reachable: the addon runs inside the installed app's main, language server and preload.
+- Kept everything the current entry points reach: the proxy and provider runtime, the desktop/preload bridges, the legacy JSON model path used by the IDE adapter and migration, the CLI service (`proxy:start`), the MCP delegation bridge, the Cloudflare wizard and the doctor/preflight tools.
+- CI no longer runs the `gateway:*` scripts that this branch had already deleted.
+- Verified after removal: build clean, 82 test files / 2260 passed, `doctor` reports the addon build complete and the proxy health endpoint answering, and the integration smoke passes. IDE support is unchanged: `scripts/ide.mjs` still drives the adapter, it simply reports `IDE_NOT_FOUND` on this machine because no VS Code-based Antigravity IDE is installed.
+
 ### Unreleased — Provider manager list layout
 
 - The provider manager is now a plain list instead of a sidebar plus a single form: one row per provider with **编辑** and **删除**, an inline expanded form for the edited provider, and **添加 Provider** as the last row. The panel no longer adds its own horizontal padding, so its content lines up with the surrounding native settings column.
