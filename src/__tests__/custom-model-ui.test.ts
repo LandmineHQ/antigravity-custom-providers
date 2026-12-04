@@ -342,7 +342,7 @@ describe('provider manager preload integration', () => {
 
     f.emitEvent();
     await vi.waitFor(() => expect(f.calls.filter(([channel]) => channel === 'storage:providers-get')).toHaveLength(readsBeforeChange + 1));
-    await vi.waitFor(() => expect(f.host()?.querySelector('[data-action="switch-provider-10000000-0000-4000-8000-000000000002"]')).not.toBeNull());
+    await vi.waitFor(() => expect(f.host()?.querySelector('[data-action="edit-provider-10000000-0000-4000-8000-000000000002"]')).not.toBeNull());
     expect(f.field('provider-display-name').value).toBe('Unsaved local draft');
     expect(f.mountHook).toHaveBeenCalledOnce();
 

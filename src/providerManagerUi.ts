@@ -1,6 +1,6 @@
 /** Browser-only, transport-neutral provider management. No Node APIs or runtime module dependencies. */
 import type {
-  ProviderConfig, ProviderRecord, ProviderModel, ProviderApi, ReasoningEffort, RoutingTarget,
+  ProviderConfig, ProviderRecord, ProviderModel, ProviderApi, RoutingTarget,
 } from './providerConfig';
 import type { ProviderMergeConflict } from './providerConfigMerge';
 
@@ -35,7 +35,8 @@ type Draft = Edit & {
 };
 type Preview = { kind: 'migration' | 'import'; token: string; value: any; config?: ProviderConfig; ids: Record<string, string> };
 const APIS: ProviderApi[] = ['openai-completions', 'openai-responses', 'anthropic-messages', 'google-generative-ai'];
-const EFFORTS: ReasoningEffort[] = ['off', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'];
+// Presets only prefill common selector keys; configuration accepts any safe key.
+const EFFORTS: string[] = ['off', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'];
 const copy = <T>(value: T): T => JSON.parse(JSON.stringify(value));
 const own = (value: object, key: string): boolean => Object.prototype.hasOwnProperty.call(value, key);
 const equal = (left: unknown, right: unknown): boolean => JSON.stringify(left) === JSON.stringify(right);
@@ -115,11 +116,23 @@ function rebaseProviderEdit(base: Edit | null, latest: Edit | null, incoming: Ed
 }
 
 const STYLE = `
-.agy-provider-manager{font:inherit;color:var(--vscode-foreground,CanvasText);background:var(--vscode-editor-background,Canvas);color-scheme:light dark;padding:16px;box-sizing:border-box;line-height:1.45}
+.agy-provider-manager{font:inherit;color:var(--vscode-foreground,CanvasText);background:var(--vscode-editor-background,Canvas);color-scheme:light dark;padding:0;box-sizing:border-box;line-height:1.45}
 .agy-provider-manager *{box-sizing:border-box}.agy-provider-manager h2{margin:0 0 12px;font-size:1.3em}.agy-provider-manager h3{font-size:1.08em;margin:12px 0}.agy-provider-manager h4{margin:8px 0}.agy-provider-manager p{margin:6px 0 12px}
 .agy-provider-manager .pm-toolbar,.agy-provider-manager .pm-actions{display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin:10px 0}.agy-provider-manager button,.agy-provider-manager input,.agy-provider-manager select,.agy-provider-manager textarea{font:inherit;color:inherit;border:1px solid var(--vscode-input-border,var(--vscode-panel-border,GrayText));border-radius:4px;padding:6px 8px;background:var(--vscode-input-background,Field)}
 .agy-provider-manager button{cursor:pointer;background:var(--vscode-button-secondaryBackground,ButtonFace);color:var(--vscode-button-secondaryForeground,ButtonText)}.agy-provider-manager button:disabled{opacity:.6;cursor:wait}.agy-provider-manager button.pm-primary{background:var(--vscode-button-background,Highlight);color:var(--vscode-button-foreground,HighlightText)}.agy-provider-manager button[aria-current=true]{outline:2px solid var(--vscode-focusBorder,Highlight)}
 .agy-provider-manager .pm-layout{display:grid;grid-template-columns:minmax(160px,220px) minmax(0,1fr);gap:18px}.agy-provider-manager nav{display:flex;flex-direction:column;gap:6px}.agy-provider-manager nav button{text-align:left;overflow-wrap:anywhere}.agy-provider-manager .pm-card,.agy-provider-manager .pm-model,.agy-provider-manager .pm-preview{border:1px solid var(--vscode-panel-border,GrayText);border-radius:6px;padding:12px;margin:8px 0 14px}.agy-provider-manager .pm-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(190px,1fr));gap:10px}.agy-provider-manager label.pm-field{display:flex;flex-direction:column;gap:4px;min-width:0}.agy-provider-manager label.pm-check{display:inline-flex;align-items:center;gap:6px;margin:5px 14px 5px 0}.agy-provider-manager input[type=checkbox]{width:auto;margin:0}.agy-provider-manager textarea{resize:vertical;min-height:84px;width:100%}.agy-provider-manager input,.agy-provider-manager select{min-width:0;max-width:100%}
+.agy-provider-manager .pm-provider-list{display:flex;flex-direction:column;margin:0;padding:0}
+.agy-provider-manager .pm-provider-item{border-bottom:1px solid var(--vscode-panel-border,GrayText)}
+.agy-provider-manager .pm-provider-item[data-expanded=true]{background:var(--vscode-editorWidget-background,transparent)}
+.agy-provider-manager .pm-provider-row{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:10px 0}
+.agy-provider-manager .pm-provider-name{margin:0;font-size:1.02em;font-weight:600;overflow-wrap:anywhere}
+.agy-provider-manager .pm-provider-meta{margin:2px 0 0;font-size:.9em;color:var(--vscode-descriptionForeground,GrayText);overflow-wrap:anywhere}
+.agy-provider-manager .pm-provider-actions{display:flex;gap:8px;flex-wrap:wrap;justify-content:flex-end}
+.agy-provider-manager .pm-provider-body{padding:2px 0 18px}
+.agy-provider-manager .pm-add-row{padding:12px 0}
+.agy-provider-manager .pm-effort-row{display:grid;grid-template-columns:minmax(105px,150px) minmax(0,1fr) auto;gap:8px;align-items:end;margin:6px 0}
+.agy-provider-manager .pm-chips{display:flex;gap:6px;flex-wrap:wrap;margin:6px 0 10px}
+.agy-provider-manager .pm-chips button{padding:4px 8px;font-size:.9em}
 .agy-provider-manager .pm-muted{color:var(--vscode-descriptionForeground,GrayText);font-size:.92em}.agy-provider-manager .pm-notice{border-left:3px solid var(--vscode-focusBorder,Highlight);padding:9px 12px;margin:10px 0;white-space:pre-wrap;overflow-wrap:anywhere}.agy-provider-manager .pm-error{border-color:var(--vscode-errorForeground,Mark);color:var(--vscode-errorForeground,CanvasText)}.agy-provider-manager .pm-warning{border-color:var(--vscode-editorWarning-foreground,Mark)}.agy-provider-manager details{margin:10px 0}.agy-provider-manager summary{cursor:pointer;font-weight:600}.agy-provider-manager .pm-effort{display:grid;grid-template-columns:130px minmax(100px,1fr);gap:8px;align-items:center}.agy-provider-manager .pm-rule{display:grid;grid-template-columns:minmax(120px,1fr) minmax(180px,2fr) auto;gap:8px;align-items:center;margin:8px 0}.agy-provider-manager .pm-header{display:grid;grid-template-columns:minmax(100px,1fr) minmax(100px,2fr) auto;gap:8px;margin:8px 0}.agy-provider-manager pre{white-space:pre-wrap;overflow-wrap:anywhere}.agy-provider-manager [hidden]{display:none!important}@media(max-width:650px){.agy-provider-manager .pm-layout{grid-template-columns:1fr}.agy-provider-manager nav{flex-direction:row;flex-wrap:wrap}.agy-provider-manager .pm-rule{grid-template-columns:1fr}.agy-provider-manager .pm-header{grid-template-columns:1fr}}
 `;
 
@@ -133,7 +146,7 @@ export function mountProviderManager(
   const container = document.createElement('section'); container.className = 'agy-provider-manager';
   container.setAttribute('aria-label', 'Provider 管理'); root.append(container);
   let state: ProviderManagerState | undefined, active: string | null = null, pending: string | null | undefined;
-  let disposed = false, busy = false, request = 0, error = '', info = '', deletePending = false;
+  let disposed = false, busy = false, request = 0, error = '', info = '', deletePending: string | null = null;
   let preview: Preview | undefined, importYaml = '', importMode: 'merge' | 'replace' = 'merge', importScope = '';
   let exportYaml: string | undefined, discovered: { id: string; name?: string }[] = [], discoveryOwner = '';
   let discoverySelected = new Set<string>(), discoverySearch = '';
@@ -233,7 +246,7 @@ export function mountProviderManager(
     const latest = entries.length ? { providerId: entries[0][0], provider: copy(entries[0][1]) } : null;
     const result = rebaseProviderEdit(base, latest, incoming, {});
     draft.rebase = { base: copy(base), latest, incoming: copy(incoming), choices: {}, fields: result.fields };
-    draft.dirty = true; deletePending = false; adopt(next);
+    draft.dirty = true; deletePending = null; adopt(next);
   }
   async function mutate(action: string, payload: any, draft?: Draft): Promise<boolean> {
     if (busy || disposed) return false;
@@ -268,7 +281,7 @@ export function mountProviderManager(
     return { recordId: uuid(), id, ...(name ? { name } : {}), nativeRoles: [], reasoningEfforts: false };
   }
   function setActive(next: string | null): void {
-    active = next; pending = undefined; deletePending = false; discovered = []; discoveryOwner = ''; error = ''; render();
+    active = next; pending = undefined; deletePending = null; discovered = []; discoveryOwner = ''; error = ''; render();
   }
   function switchTo(next: string | null): void {
     if (next === active) return;
@@ -309,8 +322,11 @@ export function mountProviderManager(
       if (!model.id || model.id !== model.id.trim() || /[\u0000-\u001f\u007f]/.test(model.id)) problems.push(`${name}需要有效的上游 Model ID。`);
       numbers(model, name);
       const efforts = model.reasoningEfforts;
-      if (efforts) for (const [effort, wire] of Object.entries(efforts))
-        if (effort !== 'off' && (typeof wire !== 'string' || !wire.trim())) problems.push(`${name}的 ${effort} 需要 wire 值。`);
+      if (efforts) for (const [effort, wire] of Object.entries(efforts)) {
+        if (!/^[a-z0-9][a-z0-9_-]{0,31}$/.test(effort))
+          problems.push(`${name}的档位名「${effort}」无效：只能使用小写字母、数字、- 或 _。`);
+        if (wire !== null && typeof wire !== 'string') problems.push(`${name}的 ${effort} 需要字符串 wire 值（留空表示不发送）。`);
+      }
       if (model.defaultReasoningEffort && (!efforts || !own(efforts, model.defaultReasoningEffort))) problems.push(`${name}的默认 effort 已不可用，请选择有效档位。`);
     });
     for (const header of draft.headers) if ((header.name || header.value) &&
@@ -398,24 +414,69 @@ export function mountProviderManager(
         const roles = new Set(model.nativeRoles || []); if (value) roles.add(item); else roles.delete(item);
         model.nativeRoles = [...roles]; mark(draft);
       }); section.append(capabilities);
-    const efforts = element('details'); efforts.dataset.section = `${model.recordId}-efforts`;
-    efforts.append(element('summary', '思考档位与默认 effort'));
-    EFFORTS.forEach((effort) => {
-      const row = element('div', undefined, 'pm-effort'), enabled = !!model.reasoningEfforts && own(model.reasoningEfforts, effort);
-      check(row, effort, `${prefix}-effort-${effort}`, enabled, (value) => {
-        const mapping = model.reasoningEfforts ? { ...model.reasoningEfforts } : {};
-        if (value) mapping[effort] = effort === 'off' ? null : effort; else delete mapping[effort];
-        model.reasoningEfforts = Object.keys(mapping).length ? mapping : false; mark(draft); render();
+    // Reasoning mapping is free-form, like DSH: any number of selector keys, each with its own
+    // upstream value. Presets only prefill the common names; nothing is fixed.
+    const efforts = element('div', undefined, 'pm-card'); efforts.dataset.section = `${model.recordId}-efforts`;
+    efforts.append(element('h4', '思考档位映射'),
+      element('p', '键是选择器里的档位名，值是发给上游的 reasoning effort；值留空表示不发送该参数。', 'pm-muted'));
+    const mapping: Record<string, string | null> = model.reasoningEfforts
+      ? { ...model.reasoningEfforts } : {};
+    const effortError = `${model.recordId}-efforts`;
+    const applyMapping = () => {
+      model.reasoningEfforts = Object.keys(mapping).length ? { ...mapping } : false;
+      if (!model.reasoningEfforts || !own(mapping, String(model.defaultReasoningEffort)))
+        delete model.defaultReasoningEffort;
+      mark(draft);
+    };
+    const renameKey = (from: string, to: string): boolean => {
+      if (!/^[a-z0-9][a-z0-9_-]{0,31}$/.test(to) || (to !== from && own(mapping, to))) return false;
+      const entries = Object.entries(mapping).map(([key, value]) => [key === from ? to : key, value] as const);
+      for (const key of Object.keys(mapping)) delete mapping[key];
+      for (const [key, value] of entries) mapping[key] = value;
+      if (model.defaultReasoningEffort === from) model.defaultReasoningEffort = to;
+      return true;
+    };
+    Object.entries(mapping).forEach(([key, wire], rowIndex) => {
+      const row = element('div', undefined, 'pm-effort-row');
+      const keyField = input(row, '档位名', `${prefix}-effort-key-${rowIndex}`, key, () => {});
+      keyField.addEventListener('change', () => {
+        if (renameKey(key, keyField.value.trim())) { delete draft.jsonErrors[effortError]; applyMapping(); render(); }
+        else { draft.jsonErrors[effortError] = `档位名「${keyField.value.trim() || '空'}」无效或重复：只能使用小写字母、数字、- 或 _。`; render(); }
       });
-      const wire = input(row, 'API wire 值', `${prefix}-wire-${effort}`,
-        enabled && model.reasoningEfforts ? model.reasoningEfforts[effort] ?? '' : '', (value) => {
-          if (model.reasoningEfforts) model.reasoningEfforts[effort] = effort === 'off' && !value ? null : value; mark(draft);
-        }); wire.disabled = !enabled; wire.placeholder = effort === 'off' ? '留空表示省略参数' : effort; efforts.append(row);
+      const wireField = input(row, '上游值', `${prefix}-effort-wire-${rowIndex}`, wire ?? '', (value) => {
+        mapping[key] = value.trim() === '' ? null : value; applyMapping();
+      });
+      wireField.placeholder = '留空＝不发送该参数';
+      row.append(button('删除', `${prefix}-remove-effort-${rowIndex}`, () => { delete mapping[key]; applyMapping(); render(); }));
+      efforts.append(row);
     });
+    if (draft.jsonErrors[effortError]) notice(efforts, draft.jsonErrors[effortError], true);
+    const addRow = element('div', undefined, 'pm-effort-row');
+    const newKey = input(addRow, '新档位名', `${prefix}-new-effort-key`, '', () => {});
+    newKey.placeholder = '例如 fast、deep、custom';
+    const newWire = input(addRow, '上游值', `${prefix}-new-effort-wire`, '', () => {});
+    newWire.placeholder = '留空＝不发送该参数';
+    addRow.append(button('添加映射', `add-effort-${index}`, () => {
+      const key = newKey.value.trim(), wire = newWire.value.trim();
+      if (!/^[a-z0-9][a-z0-9_-]{0,31}$/.test(key) || own(mapping, key)) {
+        draft.jsonErrors[effortError] = `档位名「${key || '空'}」无效或重复：只能使用小写字母、数字、- 或 _。`; render(); return;
+      }
+      delete draft.jsonErrors[effortError]; mapping[key] = wire === '' ? null : wire; applyMapping(); render();
+    }));
+    efforts.append(addRow);
+    const presets = element('div', undefined, 'pm-chips');
+    presets.append(element('span', '预设：', 'pm-muted'));
+    for (const preset of EFFORTS) {
+      if (own(mapping, preset)) continue;
+      presets.append(button(preset, `preset-effort-${preset}-${index}`, () => {
+        mapping[preset] = preset === 'off' ? null : preset; applyMapping(); render();
+      }));
+    }
+    efforts.append(presets);
     select(efforts, '新会话默认 effort', `${prefix}-default-effort`, model.defaultReasoningEffort || '',
-      [{ value: '', label: '无默认值 / 无思考档位' }, ...EFFORTS.filter((effort) => model.reasoningEfforts && own(model.reasoningEfforts, effort))
-        .map((effort) => ({ value: effort, label: effort }))], (value) => {
-          if (value) model.defaultReasoningEffort = value as ReasoningEffort; else delete model.defaultReasoningEffort; mark(draft);
+      [{ value: '', label: '无默认值 / 无思考档位' },
+        ...Object.keys(mapping).map((key) => ({ value: key, label: key }))], (value) => {
+          if (value) model.defaultReasoningEffort = value; else delete model.defaultReasoningEffort; mark(draft);
         }); section.append(efforts); advanced(section, draft, model, prefix); parent.append(section);
   }
   function credentialForm(parent: HTMLElement, draft: Draft): void {
@@ -537,7 +598,6 @@ export function mountProviderManager(
   }
   function providerForm(parent: HTMLElement, draft: Draft): void {
     const card = element('section', undefined, 'pm-card'); card.dataset.providerRecordId = draft.provider.recordId;
-    card.append(element('h3', draft.provider.displayName || draft.providerId));
     const badge = element('p', draft.dirty ? '有未保存修改' : '已保存', 'pm-muted'); badge.dataset.draftStatus = ''; card.append(badge);
     conflictForm(card, draft);
     if (pending !== undefined) {
@@ -569,16 +629,17 @@ export function mountProviderManager(
       button('取消此卡片修改', 'cancel-provider', () => { drafts.delete(draft.provider.recordId); pending = undefined;
         if (!draft.base) active = null; render(); }),
       button('导出此 Provider', 'export-provider', () => exportConfig(draft.provider.recordId)));
-    if (draft.base) actions.append(button('删除此 Provider', 'delete-provider', () => { deletePending = true; render(); }));
     form.append(actions);
     if (draft.rebase) form.querySelectorAll<HTMLInputElement | HTMLButtonElement | HTMLSelectElement | HTMLTextAreaElement>('input,button,select,textarea')
       .forEach((control) => { if (control.dataset.action !== 'cancel-provider') control.disabled = true; });
     card.append(form);
-    if (deletePending) {
+    if (deletePending === draft.provider.recordId) {
       const confirmation = notice(card, '删除此 Provider 将同时删除模型和已保存凭据。旧会话的后续调用需要重新选择；此卡片未保存的草稿也会放弃。', true);
       confirmation.append(button('确认删除 Provider', 'confirm-delete-provider', async () => {
-        if (await mutate('delete', { base: copy(draft.base) }, draft)) { drafts.delete(draft.provider.recordId); active = null; deletePending = false; render(); }
-      }), button('保留 Provider', 'cancel-delete-provider', () => { deletePending = false; render(); }));
+        if (await mutate('delete', { base: copy(draft.base!) }, draft)) {
+          drafts.delete(draft.provider.recordId); active = null; deletePending = null; render();
+        }
+      }), button('保留 Provider', 'cancel-delete-provider', () => { deletePending = null; render(); }));
     }
     parent.append(card);
   }
@@ -743,17 +804,31 @@ export function mountProviderManager(
       notice(container, '尚未创建 provider 配置文件。初始化会创建一份空配置；不会导入旧配置。');
       container.append(button('初始化 Provider 配置', 'initialize', () => mutate('initialize', {}), true)); return;
     }
-    const layout = element('div', undefined, 'pm-layout'), navigation = element('nav'); navigation.setAttribute('aria-label', 'Providers');
+    const list = element('div', undefined, 'pm-provider-list');
     const records = new Map(Object.entries(state.config?.providers || {}).map(([id, provider]) => [provider.recordId, { providerId: id, provider }]));
     for (const [id, draft] of drafts) if (!records.has(id)) records.set(id, draft);
     for (const [id, entry] of records) {
-      const draft = drafts.get(id), label = `${entry.provider.displayName || entry.providerId}${draft?.dirty ? ' · 未保存' : ''}`;
-      const control = button(label, `switch-provider-${id}`, () => switchTo(id)); control.setAttribute('aria-current', String(active === id)); navigation.append(control);
+      const draft = drafts.get(id), expanded = active === id;
+      const item = element('section', undefined, 'pm-provider-item'); item.dataset.providerRecordId = id;
+      item.dataset.expanded = String(expanded);
+      const row = element('div', undefined, 'pm-provider-row'), summary = element('div');
+      summary.append(element('h3', `${entry.provider.displayName || entry.providerId}${draft?.dirty ? ' · 未保存' : ''}`, 'pm-provider-name'),
+        element('p', `${entry.providerId} · ${entry.provider.api} · ${entry.provider.models.length} 个模型 · ${entry.provider.baseURL || '未设置 Base URL'}`, 'pm-provider-meta'));
+      const actions = element('div', undefined, 'pm-provider-actions');
+      actions.append(
+        button(expanded ? '收起' : '编辑', `edit-provider-${id}`, () => switchTo(expanded ? null : id)),
+        button('删除', `delete-provider-${id}`, () => { deletePending = id; if (!expanded) switchTo(id); render(); }));
+      row.append(summary, actions); item.append(row);
+      if (expanded) {
+        const body = element('div', undefined, 'pm-provider-body'), current = draftFor(id);
+        if (current) providerForm(body, current);
+        item.append(body);
+      }
+      list.append(item);
     }
-    navigation.append(button('添加 Provider', 'add-provider', addProvider));
-    const content = element('div'); if (active) { const draft = draftFor(active); if (draft) providerForm(content, draft); }
-    else content.append(element('p', '选择一个 Provider 或添加新的 Provider。', 'pm-muted'));
-    layout.append(navigation, content); container.append(layout); routing(container); transfer(container); previewPanel(container);
+    const add = element('div', undefined, 'pm-add-row');
+    add.append(button('添加 Provider', 'add-provider', addProvider)); list.append(add);
+    container.append(list); routing(container); transfer(container); previewPanel(container);
     container.querySelectorAll<HTMLDetailsElement>('details[data-section]').forEach((details) => {
       if (openDetails.has(details.dataset.section!)) details.open = true;
     });

@@ -14,6 +14,12 @@ Release history preserved from the project README. Historical entries describe t
 - The addon no longer patches the language server's embedded web UI. `scripts/native-frontend-patch.mjs`, `scripts/native-selection-patch.mjs`, the `--web_bundle_path` swap and the `native-web-bundle.zip` are gone, so an Antigravity update never needs minified frontend anchors re-verified: the patch surface is back to `app.whenReady()`, `startLanguageServer` and the preload append, which survived earlier upgrades.
 - Consequences, stated plainly: the picker shows a saved model on its next catalog fetch instead of updating in place, and there is no host-side proof of which model a conversation selected. Requests resolve from their own published selector, as in the original version-agnostic integration. Orchestrator/Executor roles keep working because the proxy lists every variant ID in the `orchestrator-model-roles` flag, which the native filter matches after stripping the effort suffix.
 
+### Unreleased — Provider manager list layout
+
+- The provider manager is now a plain list instead of a sidebar plus a single form: one row per provider with **编辑** and **删除**, an inline expanded form for the edited provider, and **添加 Provider** as the last row. The panel no longer adds its own horizontal padding, so its content lines up with the surrounding native settings column.
+- Reasoning levels are free-form key/value pairs, matching DSH: any number of selector keys, each mapping to its own upstream value, with `off`/`minimal`/`low`/`medium`/`high`/`xhigh`/`max` offered as presets. A key is lowercase letters, digits, `-` or `_` (max 32); an empty value means the request omits the reasoning field. Keys are no longer restricted to the seven presets, in the configuration schema, the routing validators, the migration path and the native catalog labels.
+- Verified in the running app: the list renders the single configured provider with 编辑/删除, the add row sits below it, the expanded editor shows the configured `high`/`low` rows plus preset chips, and the panel's left edge matches the native content edge (488 px) with `padding: 0` on the addon root.
+
 ### Unreleased — Max reasoning effort
 
 - The model dialog's **Reasoning effort** offered `max`, but saving it failed validation. `max` is accepted now and sent as `reasoning_effort` to OpenAI-compatible providers. The compaction effort still stops at `xhigh` (#82).

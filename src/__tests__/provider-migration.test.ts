@@ -523,7 +523,7 @@ describe('migration security, unsupported features and snapshots', () => {
       /decrypted, unmasked header/,
     );
     expect(() => plan([legacy(), legacy()])).toThrow(/duplicate legacy model names/);
-    expect(() => plan([legacy({ reasoningEffort: 'ultra' })])).toThrow(/unsupported fixed reasoning effort/);
+    expect(() => plan([legacy({ reasoningEffort: 'Ultra Max' })])).toThrow(/unsupported fixed reasoning effort/);
     expect(() =>
       buildLegacyMigrationPreview([legacy()], undefined, {
         createRecordId: () => '40000000-0000-4000-8000-000000000001',

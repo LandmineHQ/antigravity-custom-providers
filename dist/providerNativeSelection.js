@@ -466,7 +466,7 @@ class ProviderNativeSelectionHost {
                 const saved = Object.values(state?.selections || {}).find((item) => equalId(item.modelRecordId, stable[1]));
                 const provider = Object.values(config.providers).find((item) => item.models.some((model) => equalId(model.recordId, stable[1])));
                 const effort = stable[2]?.toLowerCase();
-                if (!provider && !saved || effort !== undefined && !providerConfig_1.REASONING_EFFORTS.includes(effort))
+                if (!provider && !saved || effort !== undefined && !(0, providerConfig_1.isReasoningEffortKey)(effort))
                     fail('selection-unavailable', 'The selected provider model or effort is unavailable; reselect it.');
                 found.push({ kind: 'model', providerRecordId: provider?.recordId || saved.providerRecordId,
                     modelRecordId: stable[1].toLowerCase(), ...(effort === undefined ? {} : { effort }) });

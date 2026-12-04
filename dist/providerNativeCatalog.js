@@ -14,6 +14,8 @@ const EFFORT_LABELS = {
     xhigh: 'Extra',
     max: 'Max',
 };
+/** Configured keys are free-form; an unknown key is shown as written. */
+const effortLabel = (effort) => EFFORT_LABELS[effort] ?? effort;
 const NATIVE_SUFFIX_EFFORTS = new Set(['low', 'medium', 'high', 'xhigh', 'max']);
 const COLLECTIONS = ['models', 'availableModels', 'available_models'];
 const GROUP_COLLECTIONS = ['groupedModels', 'grouped_models'];
@@ -281,7 +283,7 @@ function buildProviderNativeCatalog(config, identities, upstream = {}) {
     const entries = [];
     for (const { spec, allocated } of candidates) {
         const familyLabel = familyLabels.get(spec.familyId);
-        let displayName = spec.effort === undefined ? familyLabel : `${familyLabel} (${EFFORT_LABELS[spec.effort]})`;
+        let displayName = spec.effort === undefined ? familyLabel : `${familyLabel} (${effortLabel(spec.effort)})`;
         if (usedVariantLabels.has(displayName))
             displayName = `${displayName} [${spec.catalogId}]`;
         while (usedVariantLabels.has(displayName))
@@ -369,7 +371,7 @@ function buildProviderNativeCatalog(config, identities, upstream = {}) {
             displayName: familyLabels.get(familyId),
             supportedThinkingLevels: levels.map((entry) => ({
                 thinkingSuffix: entry.effort,
-                thinkingDisplayName: EFFORT_LABELS[entry.effort],
+                thinkingDisplayName: effortLabel(entry.effort),
             })),
             defaultThinkingSuffix: selected.effort,
         };

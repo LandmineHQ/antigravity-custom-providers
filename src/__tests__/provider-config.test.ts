@@ -294,7 +294,7 @@ describe('reasoning efforts and routing diagnostics', () => {
     });
   });
 
-  it.each([true, ['low', 'high'], { high: null }, { ultra: 'max' }, { high: '' }, { high: 4 }])(
+  it.each([true, ['low', 'high'], { HIGH: 'max' }, { 'a b': 'max' }, { high: 4 }, { '': 'max' }])(
     'rejects invalid DSH effort declarations (%j)',
     (reasoningEfforts) => {
       const config = fixture();
@@ -302,6 +302,14 @@ describe('reasoning efforts and routing diagnostics', () => {
       expect(() => normalizeProviderConfig(config)).toThrow(ProviderConfigError);
     },
   );
+
+  it('accepts user-defined effort keys and empty wire values', () => {
+    const config = fixture();
+    config.providers.custom.models[0].reasoningEfforts = { fast: 'low', deep: 'high', off: null, plain: '' };
+    const result = normalizeProviderConfig(config);
+    expect(result.config.providers.custom.models[0].reasoningEfforts)
+      .toEqual({ fast: 'low', deep: 'high', off: null, plain: '' });
+  });
 
   it('does not reject deleted efforts or silently select a replacement/default', () => {
     const config = fixture();

@@ -1,9 +1,12 @@
 export declare const PROVIDER_APIS: readonly ["openai-completions", "openai-responses", "anthropic-messages", "google-generative-ai"];
 export type ProviderApi = (typeof PROVIDER_APIS)[number];
+/** Offered as one-click presets in the UI; configuration accepts any safe key. */
 export declare const REASONING_EFFORTS: readonly ["off", "minimal", "low", "medium", "high", "xhigh", "max"];
-export type ReasoningEffort = (typeof REASONING_EFFORTS)[number];
-/** DSH-compatible selector keys mapped to their wire values; only off may omit a wire value. */
-export type ReasoningEfforts = false | Partial<Record<ReasoningEffort, string | null>>;
+export type PresetReasoningEffort = (typeof REASONING_EFFORTS)[number];
+/** A selector key is free-form: the catalog suffix and the wire value both come from configuration. */
+export type ReasoningEffort = string;
+/** DSH-compatible selector keys mapped to their wire values; a null value omits the field. */
+export type ReasoningEfforts = false | Record<ReasoningEffort, string | null>;
 export type ProviderModelInput = 'text' | 'image';
 export type ProviderNativeRole = 'orchestrator' | 'executor';
 export interface ProviderModel {
@@ -98,6 +101,8 @@ export type ResolvedModelTarget = {
     ok: false;
     diagnostic: ProviderConfigDiagnostic;
 };
+/** Selector keys are user-defined, so every layer validates the shape, never a fixed list. */
+export declare function isReasoningEffortKey(value: unknown): value is ReasoningEffort;
 /** Parse strictly; syntax and field errors reject the update, target diagnostics do not. */
 export declare function parseProviderConfig(yaml: string, options?: NormalizeProviderConfigOptions): NormalizedProviderConfig;
 export declare function normalizeProviderConfig(value: unknown, options?: NormalizeProviderConfigOptions): NormalizedProviderConfig;

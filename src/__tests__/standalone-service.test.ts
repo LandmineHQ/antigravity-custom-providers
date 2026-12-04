@@ -558,7 +558,7 @@ describe('owned Node proxy and management HTTP', () => {
       await vi.waitFor(() => {
         clients.forEach((client, index) => {
           expect(client.reads()).toBeGreaterThan(reads[index]);
-          expect(client.dom.window.document.querySelector(`[data-action="switch-provider-${secondProviderId}"]`)).not.toBeNull();
+          expect(client.dom.window.document.querySelector(`[data-action="edit-provider-${secondProviderId}"]`)).not.toBeNull();
           expect(client.dom.window.document.querySelector('#agy-provider-manager-host')).toBe(hosts[index]);
         });
         expect(clients[1].field('provider-display-name').value).toBe('Saved by another client');

@@ -310,7 +310,7 @@ function buildLegacyMigrationPreview(models, redirects, options = {}) {
         }
         if (legacy.reasoningEffort !== undefined) {
             const selected = legacy.reasoningEffort === 'none' ? 'off' : legacy.reasoningEffort;
-            if (!providerConfig_1.REASONING_EFFORTS.includes(selected))
+            if (!(0, providerConfig_1.isReasoningEffortKey)(selected))
                 throw new Error('Migration input contains an unsupported fixed reasoning effort.');
             model.reasoningEfforts = { [selected]: legacy.reasoningEffort };
             model.defaultReasoningEffort = selected;

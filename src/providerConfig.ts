@@ -9,10 +9,13 @@ export const PROVIDER_APIS = [
   'google-generative-ai',
 ] as const;
 export type ProviderApi = (typeof PROVIDER_APIS)[number];
+/** Offered as one-click presets in the UI; configuration accepts any safe key. */
 export const REASONING_EFFORTS = ['off', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'] as const;
-export type ReasoningEffort = (typeof REASONING_EFFORTS)[number];
-/** DSH-compatible selector keys mapped to their wire values; only off may omit a wire value. */
-export type ReasoningEfforts = false | Partial<Record<ReasoningEffort, string | null>>;
+export type PresetReasoningEffort = (typeof REASONING_EFFORTS)[number];
+/** A selector key is free-form: the catalog suffix and the wire value both come from configuration. */
+export type ReasoningEffort = string;
+/** DSH-compatible selector keys mapped to their wire values; a null value omits the field. */
+export type ReasoningEfforts = false | Record<ReasoningEffort, string | null>;
 export type ProviderModelInput = 'text' | 'image';
 export type ProviderNativeRole = 'orchestrator' | 'executor';
 
@@ -163,8 +166,14 @@ function optionalPositiveInteger(value: unknown, path: string): void {
   if (value !== undefined && (!Number.isSafeInteger(value) || Number(value) <= 0))
     fail(path, 'Expected a positive safe integer');
 }
+const EFFORT_KEY = /^[a-z0-9][a-z0-9_-]{0,31}$/;
+/** Selector keys are user-defined, so every layer validates the shape, never a fixed list. */
+export function isReasoningEffortKey(value: unknown): value is ReasoningEffort {
+  return typeof value === 'string' && EFFORT_KEY.test(value);
+}
 function effort(value: unknown, path: string): asserts value is ReasoningEffort {
-  if (!REASONING_EFFORTS.includes(value as ReasoningEffort)) fail(path, 'Expected a supported reasoning effort key');
+  if (!isReasoningEffortKey(value))
+    fail(path, 'Expected a reasoning effort key: lowercase letters, digits, dash or underscore (max 32)');
 }
 
 /** Clone JSON-compatible data, preserving unknown fields while rejecting retired chains and credential material. */
@@ -278,7 +287,8 @@ function normalize(
         const efforts = object(model.reasoningEfforts, `${modelPath}.reasoningEfforts`);
         for (const [key, wire] of Object.entries(efforts)) {
           effort(key, `${modelPath}.reasoningEfforts.${key}`);
-          if (key === 'off' && (wire === null || wire === '')) continue;
+          // An empty value means "send no reasoning field", which some providers require per level.
+          if (wire === null || wire === '') continue;
           text(wire, `${modelPath}.reasoningEfforts.${key}`);
         }
       }

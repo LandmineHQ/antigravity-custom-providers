@@ -164,22 +164,25 @@ describe('transport-neutral embedded provider manager', () => {
     expect(root.textContent).toContain('秘密字段'); expect(calls('save')).toHaveLength(0);
   });
 
-  it('edits effort wire values, off omission, and new-session defaults', async () => {
-    await mounted(); toggle('model-0-effort-off', true); expect(field('model-0-wire-off').value).toBe('');
-    set('model-0-wire-max', 'vendor-max'); set('model-0-default-effort', 'off'); click('save-provider'); await saved('save');
-    expect(calls('save')[0].draft.provider.models[0]).toMatchObject({ reasoningEfforts: { off: null, high: 'high', max: 'vendor-max' }, defaultReasoningEffort: 'off' });
+  it('edits effort wire values, off omission, custom keys and new-session defaults', async () => {
+    await mounted();
+    click('preset-effort-off-0'); expect(field('model-0-effort-wire-2').value).toBe('');
+    set('model-0-effort-wire-1', 'vendor-max');
+    set('model-0-new-effort-key', 'deep'); set('model-0-new-effort-wire', 'ultra'); click('add-effort-0');
+    set('model-0-default-effort', 'off'); click('save-provider'); await saved('save');
+    expect(calls('save')[0].draft.provider.models[0]).toMatchObject({ reasoningEfforts: { high: 'high', max: 'vendor-max', off: null, deep: 'ultra' }, defaultReasoningEffort: 'off' });
   });
 
   it('shows inline save/discard/stay controls before switching a dirty card', async () => {
-    await mounted(); set('provider-display-name', 'Unsaved local'); click(`switch-provider-${SECOND_PROVIDER}`);
+    await mounted(); set('provider-display-name', 'Unsaved local'); click(`edit-provider-${SECOND_PROVIDER}`);
     expect(root.querySelector('[data-dirty-prompt]')).not.toBeNull(); expect(field('provider-id').value).toBe('daily');
     click('dirty-stay'); expect(root.querySelector('[data-dirty-prompt]')).toBeNull(); expect(field('provider-display-name').value).toBe('Unsaved local');
-    click(`switch-provider-${SECOND_PROVIDER}`); click('dirty-discard'); expect(field('provider-id').value).toBe('secondary');
-    click(`switch-provider-${PROVIDER}`); expect(field('provider-display-name').value).toBe('Daily API'); expect(calls('save')).toHaveLength(0);
+    click(`edit-provider-${SECOND_PROVIDER}`); click('dirty-discard'); expect(field('provider-id').value).toBe('secondary');
+    click(`edit-provider-${PROVIDER}`); expect(field('provider-display-name').value).toBe('Daily API'); expect(calls('save')).toHaveLength(0);
   });
 
   it('saves the dirty card before switching and independently cancels another card', async () => {
-    await mounted(); set('provider-display-name', 'Saved local'); click(`switch-provider-${SECOND_PROVIDER}`); click('dirty-save');
+    await mounted(); set('provider-display-name', 'Saved local'); click(`edit-provider-${SECOND_PROVIDER}`); click('dirty-save');
     await vi.waitFor(() => expect(field('provider-id').value).toBe('secondary'));
     expect(state.config!.providers.daily.displayName).toBe('Saved local');
     set('provider-display-name', 'Secondary draft'); click('cancel-provider'); expect(field('provider-display-name').value).toBe('Secondary API');
@@ -300,7 +303,7 @@ describe('transport-neutral embedded provider manager', () => {
   it('uses inline deletion confirmation and copyable YAML output', async () => {
     await mounted(); click('export-provider'); await vi.waitFor(() => expect(root.querySelector('[data-field="export-yaml"]')).not.toBeNull());
     expect(field('export-yaml').readOnly).toBe(true); expect(calls('export')[0]).toEqual({ providerRecordId: PROVIDER });
-    click('delete-provider'); expect(calls('delete')).toHaveLength(0); expect(root.textContent).toContain('同时删除模型和已保存凭据');
+    click('delete-provider-' + PROVIDER); expect(calls('delete')).toHaveLength(0); expect(root.textContent).toContain('同时删除模型和已保存凭据');
     click('confirm-delete-provider'); await saved('delete'); expect(state.config!.providers.daily).toBeUndefined();
   });
 
@@ -325,11 +328,12 @@ describe('transport-neutral embedded provider manager', () => {
     expect(calls('set-default')).toHaveLength(0);
   });
 
-  it('keeps expanded effort controls open when changing model capabilities', async () => {
-    await mounted();
-    const section = root.querySelector<HTMLDetailsElement>(`[data-section="${MODEL}-efforts"]`)!;
-    section.open = true; toggle('model-0-effort-off', true);
-    expect(root.querySelector<HTMLDetailsElement>(`[data-section="${MODEL}-efforts"]`)!.open).toBe(true);
+  it('keeps effort mapping rows visible when changing model capabilities', async () => {
+    await mounted(); click('preset-effort-off-0');
+    toggle('model-0-role-orchestrator', true);
+    expect(field('model-0-effort-key-2').value).toBe('off');
+    expect(field('model-0-effort-wire-2').value).toBe('');
+    expect(root.querySelector('[data-section="' + MODEL + '-efforts"]')).not.toBeNull();
   });
 
   it('drops validation errors belonging to a model that the user explicitly removes', async () => {
@@ -482,7 +486,7 @@ describe('transport-neutral embedded provider manager', () => {
     await mounted(); overrides.delete = (payload) => concurrentWrite(payload, null); overrides.save = concurrentWrite;
     state.config!.providers.daily.displayName = 'Concurrent provider edit'; state.config!.providers.daily.models[0].maxTokens = 321;
     const latest = { providerId: 'daily', provider: copy(state.config!.providers.daily) };
-    click('delete-provider'); click('confirm-delete-provider'); await saved('delete');
+    click('delete-provider-' + PROVIDER); click('confirm-delete-provider'); await saved('delete');
     expect(root.querySelector<HTMLButtonElement>('[data-action="retry-conflicts"]')!.disabled).toBe(true);
     chooseConflict('provider', choice); click('retry-conflicts');
     if (choice === 'local') {

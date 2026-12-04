@@ -6,7 +6,7 @@ import { ProviderConfigStore, PROVIDER_CONFIG_FILE } from './providerConfigStore
 import { ProviderCredentialStore } from './providerCredentials';
 import { SessionModelSnapshots, SessionModelSnapshotError, getExecutionSelection, type SessionModelRole,
   type SessionModelSnapshot } from './sessionModelSnapshots';
-import { REASONING_EFFORTS, resolveModelTarget, type ProviderRecord, type ProviderModel, type ModelTarget,
+import { isReasoningEffortKey, resolveModelTarget, type ProviderRecord, type ProviderModel, type ModelTarget,
   type ProviderConfig, type ReasoningEffort } from './providerConfig';
 import { enumerateNativeVariants, buildProviderNativeCatalog, readableFamilyId, resolveProviderNativeVariant,
   type NativeVariantSpec, type ProviderNativeCatalog } from './providerNativeCatalog';
@@ -91,7 +91,7 @@ function readLegacyAliases(directory: string): Map<string, ModelTarget> {
       || Object.keys(target).some((key) => !['kind', 'providerRecordId', 'modelRecordId', 'effort'].includes(key))
       || target.kind !== 'model' || typeof target.providerRecordId !== 'string' || !UUID.test(target.providerRecordId)
       || typeof target.modelRecordId !== 'string' || !UUID.test(target.modelRecordId)
-      || (target.effort !== undefined && !REASONING_EFFORTS.includes(target.effort as ReasoningEffort))) invalid();
+      || (target.effort !== undefined && !isReasoningEffortKey(target.effort))) invalid();
     result.set(selector, target as unknown as ModelTarget);
   }
   return result;
@@ -118,7 +118,7 @@ function stableSelection(selector: unknown): { modelRecordId: string; effort?: R
   if (typeof selector !== 'string') return undefined;
   const match = STABLE_SELECTOR.exec(selector);
   if (!match) return undefined;
-  if (match[2] !== undefined && !REASONING_EFFORTS.includes(match[2] as ReasoningEffort))
+  if (match[2] !== undefined && !isReasoningEffortKey(match[2]))
     throw new ProviderRoutingError('Selected custom model reasoning effort is unavailable; reselect the model and effort.');
   return { modelRecordId: match[1].toLowerCase(), ...(match[2] === undefined ? {} : { effort: match[2] as ReasoningEffort }) };
 }

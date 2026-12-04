@@ -6,7 +6,7 @@ import { isDeepStrictEqual } from 'node:util';
 import { parseDocument } from 'yaml';
 import type { ProviderRuntime, GenerationProvenance } from './providerRuntime';
 import { resolveProviderNativeVariant, type ProviderNativeCatalog } from './providerNativeCatalog';
-import { REASONING_EFFORTS, type ModelTarget, type ProviderConfig, type ReasoningEffort } from './providerConfig';
+import { isReasoningEffortKey, type ModelTarget, type ProviderConfig, type ReasoningEffort } from './providerConfig';
 import { captureModelSelection, getExecutionSelection, type SessionModelRole, type SessionModelSnapshot,
   type SessionModelState } from './sessionModelSnapshots';
 
@@ -394,7 +394,7 @@ export class ProviderNativeSelectionHost {
         const saved = Object.values(state?.selections || {}).find((item) => equalId(item.modelRecordId, stable[1]));
         const provider = Object.values(config.providers).find((item) => item.models.some((model) => equalId(model.recordId, stable[1])));
         const effort = stable[2]?.toLowerCase() as ReasoningEffort | undefined;
-        if (!provider && !saved || effort !== undefined && !REASONING_EFFORTS.includes(effort))
+        if (!provider && !saved || effort !== undefined && !isReasoningEffortKey(effort))
           fail('selection-unavailable', 'The selected provider model or effort is unavailable; reselect it.');
         found.push({ kind: 'model', providerRecordId: provider?.recordId || saved!.providerRecordId,
           modelRecordId: stable[1].toLowerCase(), ...(effort === undefined ? {} : { effort }) }); continue;

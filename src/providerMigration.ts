@@ -8,6 +8,7 @@ import {
   normalizeProviderConfig,
   PROVIDER_APIS,
   REASONING_EFFORTS,
+  isReasoningEffortKey,
   type ModelTarget,
   type ProviderApi,
   type ProviderConfig,
@@ -383,7 +384,7 @@ export function buildLegacyMigrationPreview(
     }
     if (legacy.reasoningEffort !== undefined) {
       const selected = legacy.reasoningEffort === 'none' ? 'off' : legacy.reasoningEffort;
-      if (!REASONING_EFFORTS.includes(selected as ReasoningEffort))
+      if (!isReasoningEffortKey(selected))
         throw new Error('Migration input contains an unsupported fixed reasoning effort.');
       model.reasoningEfforts = { [selected as string]: legacy.reasoningEffort as string };
       model.defaultReasoningEffort = selected as ReasoningEffort;

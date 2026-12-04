@@ -1,6 +1,7 @@
 "use strict";
 Object.defineProperty(exports, "__esModule", { value: true });
 exports.ProviderConfigError = exports.REASONING_EFFORTS = exports.PROVIDER_APIS = void 0;
+exports.isReasoningEffortKey = isReasoningEffortKey;
 exports.parseProviderConfig = parseProviderConfig;
 exports.normalizeProviderConfig = normalizeProviderConfig;
 exports.validateProviderConfig = validateProviderConfig;
@@ -17,6 +18,7 @@ exports.PROVIDER_APIS = [
     'anthropic-messages',
     'google-generative-ai',
 ];
+/** Offered as one-click presets in the UI; configuration accepts any safe key. */
 exports.REASONING_EFFORTS = ['off', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'];
 class ProviderConfigError extends Error {
     constructor(issues) {
@@ -61,9 +63,14 @@ function optionalPositiveInteger(value, path) {
     if (value !== undefined && (!Number.isSafeInteger(value) || Number(value) <= 0))
         fail(path, 'Expected a positive safe integer');
 }
+const EFFORT_KEY = /^[a-z0-9][a-z0-9_-]{0,31}$/;
+/** Selector keys are user-defined, so every layer validates the shape, never a fixed list. */
+function isReasoningEffortKey(value) {
+    return typeof value === 'string' && EFFORT_KEY.test(value);
+}
 function effort(value, path) {
-    if (!exports.REASONING_EFFORTS.includes(value))
-        fail(path, 'Expected a supported reasoning effort key');
+    if (!isReasoningEffortKey(value))
+        fail(path, 'Expected a reasoning effort key: lowercase letters, digits, dash or underscore (max 32)');
 }
 /** Clone JSON-compatible data, preserving unknown fields while rejecting retired chains and credential material. */
 function cloneData(value, path = '', ancestors = new Set()) {
@@ -175,7 +182,8 @@ function normalize(value, generateIds, options = {}) {
                 const efforts = object(model.reasoningEfforts, `${modelPath}.reasoningEfforts`);
                 for (const [key, wire] of Object.entries(efforts)) {
                     effort(key, `${modelPath}.reasoningEfforts.${key}`);
-                    if (key === 'off' && (wire === null || wire === ''))
+                    // An empty value means "send no reasoning field", which some providers require per level.
+                    if (wire === null || wire === '')
                         continue;
                     text(wire, `${modelPath}.reasoningEfforts.${key}`);
                 }

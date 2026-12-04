@@ -116,7 +116,7 @@ function readLegacyAliases(directory) {
             || Object.keys(target).some((key) => !['kind', 'providerRecordId', 'modelRecordId', 'effort'].includes(key))
             || target.kind !== 'model' || typeof target.providerRecordId !== 'string' || !UUID.test(target.providerRecordId)
             || typeof target.modelRecordId !== 'string' || !UUID.test(target.modelRecordId)
-            || (target.effort !== undefined && !providerConfig_1.REASONING_EFFORTS.includes(target.effort)))
+            || (target.effort !== undefined && !(0, providerConfig_1.isReasoningEffortKey)(target.effort)))
             invalid();
         result.set(selector, target);
     }
@@ -148,7 +148,7 @@ function stableSelection(selector) {
     const match = STABLE_SELECTOR.exec(selector);
     if (!match)
         return undefined;
-    if (match[2] !== undefined && !providerConfig_1.REASONING_EFFORTS.includes(match[2]))
+    if (match[2] !== undefined && !(0, providerConfig_1.isReasoningEffortKey)(match[2]))
         throw new ProviderRoutingError('Selected custom model reasoning effort is unavailable; reselect the model and effort.');
     return { modelRecordId: match[1].toLowerCase(), ...(match[2] === undefined ? {} : { effort: match[2] }) };
 }

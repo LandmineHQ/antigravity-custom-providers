@@ -333,7 +333,7 @@ describe('strict legacy aliases and retired native selectors', () => {
     { schemaVersion: 1, aliases: {}, unexpected: true },
     { schemaVersion: 1, aliases: { old: 'origin' } },
     { schemaVersion: 1, aliases: { old: { ...target(), providerRecordId: 'not-a-uuid' } } },
-    { schemaVersion: 1, aliases: { old: { ...target(), effort: 'future' } } },
+    { schemaVersion: 1, aliases: { old: { ...target(), effort: 'FUTURE' } } },
     { schemaVersion: 1, aliases: { old: { ...target(), apiKey: 'private-alias-key' } } },
     { schemaVersion: 1, aliases: { ' bad alias ': target() } },
     { schemaVersion: 1, aliases: JSON.parse('{"__proto__":{}}') },
@@ -443,7 +443,7 @@ describe('runtime failure boundaries and persistence', () => {
     });
 
   it('validates every alias before resolving even when the malformed entry does not match', () => {
-    const instance = runtime(); aliases({ schemaVersion: 1, aliases: { valid: target(), malformed: { ...target(), effort: 'unknown' } } });
+    const instance = runtime(); aliases({ schemaVersion: 1, aliases: { valid: target(), malformed: { ...target(), effort: 'not a key' } } });
     error(() => instance.resolve(['valid']), /alias/i);
   });
 
