@@ -23,11 +23,13 @@ export interface GenerationProvenance {
   sessionId?: string;
   role?: SessionModelRole;
   requestType?: string;
+  /** Set only from request labels that place the request in a child cascade; never inferred from a model name. */
+  descendant?: boolean;
   /** Additional internal purposes require positive provenance from the host, never an arbitrary request-body flag. */
   isInternal?: boolean;
 }
 export type ProviderGenerationResolution =
-  | { kind: 'custom'; model: CustomModel; source: 'session' | 'selector' | 'internal-rule' }
+  | { kind: 'custom'; model: CustomModel; source: 'session' | 'selector' | 'internal-rule' | 'descendant-rule' }
   | { kind: 'origin'; source: 'explicit-native' | 'internal-rule' | 'unclassified' };
 
 /** These native request purposes are intrinsically auxiliary; agent/plan/chat are deliberately not guessed. */
@@ -124,6 +126,33 @@ function stableSelection(selector: unknown): { modelRecordId: string; effort?: R
 }
 
 const retiredAliasCache = new Map<string, Map<string, ModelTarget>>();
+/** Retired spellings grow with every rename; keep the file small by dropping the oldest entries. */
+const MAX_RETIRED_ALIASES = 256;
+
+/**
+ * Persist a spelling that the catalog stopped publishing so a selection made before the rename or a
+ * model-ID change still resolves after a restart. Best-effort: a read-only or corrupt alias file must
+ * never break catalog publication, and the in-memory alias keeps working for this process.
+ */
+function persistRetiredAlias(directory: string, alias: string, target: ModelTarget): void {
+  try {
+    const filename = path.join(directory, 'provider_legacy_aliases.json');
+    const aliases = readLegacyAliases(directory);
+    if (aliases.has(alias)) return;
+    aliases.set(alias, target);
+    const entries = [...aliases.entries()].slice(-MAX_RETIRED_ALIASES);
+    const content = JSON.stringify(
+      { schemaVersion: 1, aliases: Object.fromEntries(entries) },
+      null,
+      2,
+    ) + '\n';
+    const temporary = `${filename}.${process.pid}.tmp`;
+    fs.writeFileSync(temporary, content, { encoding: 'utf8', mode: 0o600 });
+    fs.renameSync(temporary, filename);
+  } catch {
+    /* Routing metadata is optional; resolution reports a corrupt file on its own. */
+  }
+}
 
 export class ProviderRuntime {
   readonly config: ProviderConfigStore;
@@ -171,12 +200,14 @@ export class ProviderRuntime {
     if (this.catalog) {
       for (const [alias, variant] of this.catalog.routing) {
         if (result.routing.has(alias)) continue;
-        this.retiredAliases.set(alias, {
-          kind: 'model',
+        const previous = {
+          kind: 'model' as const,
           providerRecordId: variant.providerRecordId,
           modelRecordId: variant.modelRecordId,
           ...(variant.effort === undefined ? {} : { effort: variant.effort }),
-        });
+        };
+        if (!this.retiredAliases.has(alias)) persistRetiredAlias(this.directory, alias, previous);
+        this.retiredAliases.set(alias, previous);
       }
     }
     this.catalog = result; this.catalogRevision = snapshot.revision; this.catalogUpstream = upstream;
@@ -276,6 +307,17 @@ export class ProviderRuntime {
       }
       if (!internal) {
         if (mirror && !reservedNative) return this.mirroredModel(mirror, state.config);
+        // A child cascade inherited no witnessed selection and carries no configured selector: the
+        // only remaining decision is the explicit descendant policy, which is off by default.
+        if (provenance.descendant === true) {
+          const policy = state.config.routing.descendantNativeTarget;
+          if (policy !== undefined && policy !== 'origin') {
+            const resolved = resolveModelTarget(state.config, policy, 'routing.descendantNativeTarget');
+            if (resolved.ok === false) throw new ProviderRoutingError(resolved.diagnostic.message);
+            return { kind: 'custom', source: 'descendant-rule', model: this.executionModel(resolved.provider,
+              resolved.model, resolved.effort, resolved.provider) };
+          }
+        }
         return { kind: 'origin', source: 'unclassified' };
       }
       const sourceModel = selectors.find((selector): selector is string => typeof selector === 'string' && selector.length > 0)?.replace(/^models\//, '');

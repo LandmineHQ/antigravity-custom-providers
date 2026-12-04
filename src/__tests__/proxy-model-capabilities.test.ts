@@ -15,6 +15,7 @@ import ts from 'typescript';
 import { detectModelCapabilities, nativeCatalogCapabilities, nativeModelExperiments } from '../proxy/modelUtils';
 import { validateCustomModel } from '../schemaValidator';
 import * as modelCatalog from '../proxy/modelCatalog';
+import * as thoughtSignatures from '../proxy/thoughtSignatures';
 import { runCustomModelRequest } from '../proxy/customRequest';
 import { stopCleanupInterval } from '../proxy/shared';
 import { allocateModelIdentities, IdentityModel } from '../modelIdentity';
@@ -96,6 +97,7 @@ function requestModels(
     './proxy/shared': {},
     './proxy/modelUtils': { detectModelCapabilities, nativeCatalogCapabilities, nativeModelExperiments },
     './proxy/modelCatalog': modelCatalog,
+    './proxy/thoughtSignatures': thoughtSignatures,
     './proxy/subagentRouting': subagentRoutingModule,
     './proxy/subagentModels': subagentModels,
     './proxy/googlePoolFailover': googlePoolFailover,

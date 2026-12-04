@@ -65,6 +65,7 @@ export const REQUIRED_BUILD_FILES = [
   'proxy/nativeSubagentResponse.js',
   'proxy/requestOptions.js',
   'proxy/circuitBreaker.js',
+  'proxy/thoughtSignatures.js',
   'proxy/translators/openai.js',
   'proxy/translators/responses.js',
   'proxy/translators/anthropic.js',

@@ -9,6 +9,7 @@ import { runInNewContext } from 'node:vm';
 import ts from 'typescript';
 import { mergeOrchestratorModelRoles } from '../proxy/modelCatalog';
 import * as modelCatalog from '../proxy/modelCatalog';
+import * as thoughtSignatures from '../proxy/thoughtSignatures';
 import * as modelUtils from '../proxy/modelUtils';
 import * as modelIdentity from '../modelIdentity';
 import { validateCustomModel } from '../schemaValidator';
@@ -96,6 +97,7 @@ async function proxyFixture(
     './proxy/shared': { startCleanupInterval: vi.fn(), stopCleanupInterval: vi.fn(), recordOfficialQuota: vi.fn() },
     './proxy/modelUtils': modelUtils,
     './proxy/modelCatalog': modelCatalog,
+    './proxy/thoughtSignatures': thoughtSignatures,
     './modelIdentity': modelIdentity,
     './proxy/subagentRouting': subagentRoutingModule,
     './proxy/subagentModels': subagentModels,

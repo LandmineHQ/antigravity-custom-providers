@@ -164,6 +164,16 @@ for the exact model. See the
 [configuration reference](configuration.md#fields-and-advanced-settings) for
 current retry settings.
 
+## Reasoning replay and native models
+
+A saved model that speaks the OpenAI Responses protocol can require its own reasoning
+item back on the next turn. Because Antigravity stores the transcript in Gemini shape,
+the translator carries that opaque item in the part's `thoughtSignature`. Google only
+accepts signatures it issued, so a native Google generation removes such a value (and a
+part that held nothing else) before the request leaves the proxy. A conversation that
+mixed a saved provider with a native model therefore keeps working, and the saved
+provider still replays its own reasoning item unchanged.
+
 ## Discovery and compatibility notes
 
 | Provider | Discovery behavior and account requirements |
@@ -182,3 +192,9 @@ model ID** manually. Use **Advanced settings** for supported limits and request
 options; a capability override cannot enable a feature the upstream model lacks.
 The integrations above use Chat Completions; provider features that require a
 different API, such as Responses-only tools, are not enabled by adding a preset.
+
+A model applied from the discovery list is pre-filled with the catalog's context
+window, maximum output tokens, image input and thinking support, and the list
+shows that metadata next to each entry. A value the record already has is kept.
+Reasoning selector keys and their literal wire values are never inferred from a
+catalog entry, so map them under **Advanced settings** when the model needs them.

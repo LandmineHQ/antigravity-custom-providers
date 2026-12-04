@@ -52,6 +52,22 @@ describe('provider management discovery adapter', () => {
     expect(JSON.stringify(result)).not.toMatch(/stored-private-key|stored-private-header/);
   });
 
+  it('forwards catalog capabilities to the management UI and drops malformed metadata', async () => {
+    const value = setup();
+    value.discoverModels.mockResolvedValueOnce({ success: true, status: 200, models: [
+      { id: 'vision-reasoner', displayName: 'Vision Reasoner', contextWindow: 200000, maxOutputTokens: 64000,
+        supportsVision: true, supportsThinking: true },
+      { id: 'text-model', displayName: 'Text Model', contextWindow: -1, maxOutputTokens: 0,
+        supportsVision: 'yes', supportsThinking: null },
+    ] });
+    await expect(value.call('discover', { api: 'openai-completions', baseURL: 'https://example.test/v1', apiKey: 'fresh-key' }))
+      .resolves.toEqual({ success: true, status: 200, models: [
+        { id: 'vision-reasoner', name: 'Vision Reasoner', displayName: 'Vision Reasoner',
+          contextWindow: 200000, maxOutputTokens: 64000, supportsVision: true, supportsThinking: true },
+        { id: 'text-model', name: 'Text Model', displayName: 'Text Model' },
+      ] });
+  });
+
   it.each(['https://different.test/tenant-a/v1', 'https://example.test/tenant-b/v1', 'https://example.test/tenant-a/v1?tenant=other'])
   ('requires fresh credentials on endpoint change (%s)', async (baseURL) => {
     const value = setup(), provider = saved(value), before = fs.readFileSync(value.service.runtime.credentials.filename, 'utf8');

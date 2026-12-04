@@ -188,6 +188,45 @@ describe('provider YAML core and stable identities', () => {
     expect(config.extension).toEqual({ future: ['value', null, 17, true] });
   });
 
+  it('round-trips the catalog capability hint pre-filled by discovery', () => {
+    // Discovery stores the endpoint's reasoning advertisement; it is not a reasoning-effort selector.
+    const config = fixture();
+    config.providers.custom.models[1].supportsThinking = true;
+    const parsed = parseProviderConfig(serializeProviderConfig(config));
+    expect(parsed.config.providers.custom.models[1]).toMatchObject({ supportsThinking: true, maxTokens: 32000 });
+    expect(parsed.config.providers.custom.models[1].reasoningEfforts).toBeUndefined();
+    expect(parsed.needsWriteback).toBe(false);
+    expect(parsed.diagnostics).toEqual([]);
+  });
+
+  it('keeps the descendant native policy absent by default and round-trips an explicit target', () => {
+    const omitted = normalizeProviderConfig(fixture());
+    expect(omitted.config.routing).toEqual({ defaultTarget: 'origin', rules: [] });
+    expect(omitted.needsWriteback).toBe(false);
+    expect(serializeProviderConfig(omitted.config)).not.toContain('descendantNativeTarget');
+    const config = fixture();
+    config.routing.descendantNativeTarget = target(M2, P1);
+    const parsed = parseProviderConfig(serializeProviderConfig(config));
+    expect(parsed.config.routing.descendantNativeTarget).toEqual(target(M2, P1));
+    expect(parsed.needsWriteback).toBe(false);
+    expect(parsed.diagnostics).toEqual([]);
+    expect(serializeProviderConfig(parsed.config)).toContain('descendantNativeTarget');
+  });
+
+  it('rejects an invalid descendant native policy and reports a dangling target without invalidating the file', () => {
+    for (const value of ['default', { kind: 'origin' }, { kind: 'model', providerRecordId: P1, modelRecordId: 'nope' }]) {
+      const config = fixture();
+      (config.routing as unknown as Record<string, unknown>).descendantNativeTarget = value;
+      expect(() => normalizeProviderConfig(config)).toThrow(ProviderConfigError);
+    }
+    const dangling = fixture();
+    dangling.routing.descendantNativeTarget = target('20000000-0000-4000-8000-000000000009', P1);
+    expect(validateProviderConfig(dangling).valid).toBe(true);
+    expect(normalizeProviderConfig(dangling).diagnostics).toMatchObject([
+      { code: 'missing-model', path: 'routing.descendantNativeTarget' },
+    ]);
+  });
+
   it('permits an empty provider as editable, explicitly unserviceable configuration', () => {
     const config = fixture();
     config.providers.custom.models = [];

@@ -127,7 +127,7 @@ are supported in configuration but do not have a separate editor control.
 | `timeout` | Per-attempt timeout in milliseconds; default `120000`. |
 | `idleTimeout`, `retryBudgetMs` | JSON/import: idle timeout (default `30000`) and overall retry time budget. Without an override, the latter is at least `120000` or the configured timeout, whichever is larger. |
 | `maxRetries` | Integer `0`–`5`, default `3`. Time budgets can stop attempts earlier. |
-| `circuitBreaker` | `enabled`, `failureThreshold`, `cooldownMs`; default threshold `3`, cooldown `30000` ms. |
+| `circuitBreaker` | `enabled`, `failureThreshold`, `cooldownMs`, `failureWindowMs`; defaults: threshold `5`, cooldown `30000` ms, window `60000` ms. Only transport failures and 5xx responses count toward the pause; a 4xx rejection never pauses the model, and failures further apart than the window start a new count. |
 | `customHeaders` | Object of string header values. Reserved transport headers and line breaks are rejected. |
 | `extraBody` | Additional JSON request fields; cannot replace model/messages/contents/system/tools/stream routing fields. Ordinary exported configuration, not secret storage. |
 | `systemPrompt` | Text of up to 20000 characters added after Antigravity's own system instruction for this model, for example `Always answer in Turkish.` Antigravity's instruction is never replaced, because it carries the agent and tool rules. Each model has its own prompt. Counts toward the context window. |
@@ -143,6 +143,13 @@ Same-model retries stop after output starts and do not duplicate an already
 streamed answer. Legacy `fallbackModels`/`fallbackModel` fields are retained only
 for migration review and backups; normal saves and imports reject them.
 MCP delegation remains an explicitly selected, independent task mechanism.
+
+While the breaker is open the proxy answers HTTP 503 with the model name, the
+last counted failure and the remaining delay, plus `Retry-After`; the model is
+still configured and recovers on the next half-open probe. One `[Proxy] Upstream
+failure:` line per failed request records the status, the failed attempt count and
+a bounded, redacted reason, so a transport reset can be told apart from a missing
+model.
 
 Old DeepSeek, Kimi, Fireworks, LM Studio, and llama.cpp entries without
 `apiFormat` retain their historical Anthropic format. Select the intended format
@@ -188,6 +195,64 @@ restores its original route, which may consume Google quota. An absent file mean
 no redirects. Saved changes apply to subsequent requests, not requests already
 in progress. The UI preserves missing target references for repair; after a
 saved target is renamed, choose its new name before using that redirect again.
+
+**YAML provider mode:** once `providers.yaml` exists, generation mapping comes
+from the configuration's `routing` section, and this file is read only to build
+the migration preview, so an enabled JSON rule no longer redirects generation.
+In `routing`, the global default and per-source rules serve auxiliary request
+purposes (`checkpoint`, `context_check`, `generate_commit_message`,
+`agent_monitoring`, `antigravity_review`); a native model selected directly in a
+root conversation keeps Google's own model.
+
+## Changing a model's upstream ID
+
+A model record's `recordId` is its identity: credentials, routing targets,
+native roles and every saved selection reference that UUID, so editing the
+record in place is the supported way to point it at a different upstream model.
+`id` is only the name sent to the provider, and the readable selector published in
+the pickers derives from it (`DeepSeek-V4.1-Flash-max`).
+
+Editing `id` therefore publishes a new selector and keeps the record intact. The
+previous spelling is written to `provider_legacy_aliases.json`, so a selection made
+before the change — including one stored in an older conversation — still resolves
+to the same record and uses the new upstream ID, after a restart as well. A session
+that already holds an encrypted configuration mirror keeps its frozen snapshot;
+reselect the model, or change its effort, to refresh that mirror.
+
+## Child-cascade native requests
+
+Antigravity runs an executor phase, a subagent and a swarm worker in a **child
+cascade**: a request whose `labels.root_cascade_id` or `labels.parent_cascade_id`
+differs from its own `cascade_id`. When that turn names a native model, it
+matches no saved model, so the proxy forwards it to Google even though the
+session itself uses a saved provider model. Selecting a saved model in the
+native Executor dropdown does not cover this case on its own, because the
+planner or the model's `invoke_subagent` argument can name a native tier for an
+individual worker.
+
+`routing.descendantNativeTarget` decides this case. Its value is `origin` (the
+default, also assumed when the field is absent) or a saved model target, set
+under **Internal auxiliary generation mapping → Subagent native requests**
+or in YAML:
+
+```yaml
+routing:
+  descendantNativeTarget:
+    kind: model
+    providerRecordId: c5a549d3-731a-477f-b4de-c35218f75dbb
+    modelRecordId: 9d20a327-21f3-4a60-a9b1-304360626b82
+    effort: max
+```
+
+A configured target routes every unmatched native child-cascade request to that
+model. A target that is deleted, disabled, missing its effort, or otherwise
+unresolved returns HTTP 503 rather than falling back to Google. Root turns,
+witnessed native selections, published custom selectors and auxiliary purposes
+keep their existing behavior; only unwitnessed child-cascade native traffic is
+affected. The proxy logs one `Descendant native generation routed to …` line per
+routed request and one `Native generation forwarded unchanged: <model>,
+descendant=<bool>` line per native model, so the decision can be audited from
+the log without request bodies.
 
 ## Orchestrator and Executor dropdowns
 

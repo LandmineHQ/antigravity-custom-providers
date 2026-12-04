@@ -13,6 +13,7 @@ import type { CustomModel, ProxyStartOptions } from '../proxy';
 import { listenProxy } from '../proxy/listen';
 import { CloudCodeRouting } from '../proxy/cloudCodeRouting';
 import * as modelCatalog from '../proxy/modelCatalog';
+import * as thoughtSignatures from '../proxy/thoughtSignatures';
 import * as modelIdentity from '../modelIdentity';
 import * as modelUtils from '../proxy/modelUtils';
 import * as customRequest from '../proxy/customRequest';
@@ -90,6 +91,7 @@ async function fixture(models: CustomModel[], fallback: string) {
     './proxy/shared': shared,
     './proxy/modelUtils': modelUtils,
     './proxy/modelCatalog': modelCatalog,
+    './proxy/thoughtSignatures': thoughtSignatures,
     './modelIdentity': modelIdentity,
     './proxy/cloudCodeRouting': { CloudCodeRouting },
     './proxy/subagentRouting': subagentRouting,

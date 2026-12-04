@@ -89,6 +89,7 @@ const modelUtils_1 = require("./proxy/modelUtils");
 const cloudCodeRouting_1 = require("./proxy/cloudCodeRouting");
 const modelCatalog_1 = require("./proxy/modelCatalog");
 const modelIdentity_1 = require("./modelIdentity");
+const thoughtSignatures_1 = require("./proxy/thoughtSignatures");
 // Custom request transport and model storage
 const customRequest_1 = require("./proxy/customRequest");
 const modelStore_1 = require("./modelStore");
@@ -134,6 +135,28 @@ function providerRuntime() {
 }
 /** YAML catalogs are injected before LS conversion, so its authenticated native RPC remains untouched. */
 function isProviderConfigurationActive() { return !!providerRuntime(); }
+/** A child cascade is identified only by its own labels; a missing or equal ancestor ID is a root turn. */
+function descendantCascade(labels) {
+    if (!labels || typeof labels !== 'object' || Array.isArray(labels))
+        return false;
+    const value = labels;
+    const own = typeof value.cascade_id === 'string' && value.cascade_id ? value.cascade_id : undefined;
+    return [value.root_cascade_id, value.parent_cascade_id]
+        .filter((item) => typeof item === 'string' && item.length > 0)
+        .some((ancestor) => ancestor !== own);
+}
+const nativeForwardNotes = new Set();
+/** One bounded line per native model and provenance shape; prompts and bodies are never logged. */
+function noteNativeForward(selectors, descendant) {
+    const model = selectors.find((item) => typeof item === 'string' && item.length > 0);
+    if (!model)
+        return;
+    const key = `${model}\u0000${descendant}`;
+    if (nativeForwardNotes.has(key) || nativeForwardNotes.size >= 32)
+        return;
+    nativeForwardNotes.add(key);
+    electron_log_1.default.info(`[Proxy] Native generation forwarded unchanged: ${model}, descendant=${descendant}`);
+}
 function providerGenerationModel(selectors, body) {
     const runtime = providerRuntime();
     if (!runtime)
@@ -144,6 +167,7 @@ function providerGenerationModel(selectors, body) {
         const requestType = typeof body?.requestType === 'string' ? body.requestType :
             typeof body?.request_type === 'string' ? body.request_type : undefined;
         const internal = require('./providerRuntime').isKnownInternalRequestType(requestType);
+        const descendant = !internal && descendantCascade(labels);
         const selections = require('./providerNativeSelection').getProviderNativeSelectionHost(runtime);
         let provenance;
         let unresolved;
@@ -157,20 +181,27 @@ function providerGenerationModel(selectors, body) {
                 unresolved = error;
             }
         }
-        let resolution = runtime.resolve(selectors, { ...provenance, requestType });
+        let resolution = runtime.resolve(selectors, { ...provenance, requestType, descendant });
         if (!internal && !provenance) {
             // Remote Control has no local preload witness; the cascade adopts its own selector.
             const adopted = selections.adoptUnwitnessedSelection(labels, selectors);
             if (adopted) {
                 provenance = adopted;
-                resolution = runtime.resolve(selectors, { ...adopted, requestType });
+                resolution = runtime.resolve(selectors, { ...adopted, requestType, descendant });
             }
             else if (unresolved)
                 throw unresolved;
         }
         // Without the optional native selection bridge there is no witness to require: the request's
         // own published selector identifies the model, exactly like a direct API call.
-        return resolution.kind === 'custom' ? resolution.model : undefined;
+        if (resolution.kind === 'custom') {
+            if (resolution.source === 'descendant-rule')
+                electron_log_1.default.info(`[Proxy] Descendant native generation routed to ${resolution.model.displayName} (${resolution.model.externalModelName})`);
+            return resolution.model;
+        }
+        if (!internal)
+            noteNativeForward(selectors, descendant);
+        return undefined;
     }
     catch (error) {
         // Errors raised across a VM or module boundary are not always `instanceof Error`.
@@ -784,8 +815,11 @@ function forwardToGoogle(req, res, reqBody, nativeSubagent, cloudCodeOrigin) {
     headers['host'] = parsedUrl.host;
     // Incoming request bodies have already been buffered and decoded by Node.
     // Never replay their chunked wire framing together with a content length.
-    headers['content-length'] = String(reqBody.length);
     const isGeneration = req.url.includes('generateContent') || req.url.includes('streamGenerateContent');
+    // A native generation replays history that a saved provider wrote; the signature this proxy
+    // invented for its own reasoning replay must not reach Google.
+    const outboundBody = isGeneration ? ((0, thoughtSignatures_1.stripProviderReplaySignatures)(reqBody) ?? reqBody) : reqBody;
+    headers['content-length'] = String(outboundBody.length);
     const shouldBufferAndModify = isCloudCodeUrl && !isGeneration;
     const failoverEnabled = isCloudCodeUrl && isGeneration && !!(0, googlePoolFailover_1.resolveGoogleFailoverPool)(loadCustomModels(), reqBody);
     if (shouldBufferAndModify) {
@@ -836,7 +870,7 @@ function forwardToGoogle(req, res, reqBody, nativeSubagent, cloudCodeOrigin) {
                 if (interrupted)
                     return;
                 const original = Buffer.concat(chunks);
-                void (0, googlePoolFailover_1.attemptGooglePoolFailover)(req, res, reqBody, proxyRes, original.toString('utf8'), {
+                void (0, googlePoolFailover_1.attemptGooglePoolFailover)(req, res, outboundBody, proxyRes, original.toString('utf8'), {
                     loadCustomModels,
                     forwardingHeaders,
                     trackUpstream,
@@ -959,8 +993,8 @@ function forwardToGoogle(req, res, reqBody, nativeSubagent, cloudCodeOrigin) {
             proxyReq.destroy();
     });
     trackUpstream(proxyReq);
-    if (reqBody) {
-        proxyReq.write(reqBody);
+    if (outboundBody) {
+        proxyReq.write(outboundBody);
     }
     proxyReq.end();
 }

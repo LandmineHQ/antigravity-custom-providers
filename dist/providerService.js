@@ -161,6 +161,10 @@ class ProviderService {
                 this.runtime.config.setDefaultTarget(payload.target, payload.revision);
                 return this.get();
             },
+            'storage:providers-set-descendant-target': (payload) => {
+                this.runtime.config.setDescendantNativeTarget(payload.target, payload.revision);
+                return this.get();
+            },
             'storage:providers-set-rule': (payload) => {
                 this.runtime.config.setRule(payload.sourceModel, payload.target, payload.revision);
                 return this.get();

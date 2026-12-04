@@ -540,6 +540,11 @@ describe('owned Node proxy and management HTTP', () => {
     writeProviders(providerFixture('Before browser change'));
     try {
       clients.push(await browserClient(), await browserClient());
+      // Saved providers start collapsed; these clients read and edit the provider form.
+      for (const client of clients) {
+        await vi.waitFor(() => expect(client.dom.window.document.querySelector('[data-action^="edit-provider-"]')).not.toBeNull());
+        client.dom.window.document.querySelector<HTMLButtonElement>('[data-action^="edit-provider-"]')!.click();
+      }
       await vi.waitFor(() => {
         for (const client of clients) {
           expect(client.field('provider-display-name')?.value).toBe('Before browser change');

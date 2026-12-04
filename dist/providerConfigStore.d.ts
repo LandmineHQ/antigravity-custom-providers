@@ -33,6 +33,7 @@ export declare class ProviderConfigStore {
     /** Three-way merge affects only this provider; concurrent edits in other cards and automatic mappings survive. */
     saveProvider(base: ProviderEdit | null, draft: ProviderEdit | null): ProviderConfigSnapshot;
     setDefaultTarget(target: DefaultRoutingTarget, expectedRevision: string): ProviderConfigSnapshot;
+    setDescendantNativeTarget(target: DefaultRoutingTarget, expectedRevision: string): ProviderConfigSnapshot;
     setRule(sourceModel: string, target: RoutingTarget, expectedRevision: string): ProviderConfigSnapshot;
     deleteRule(sourceModel: string, expectedRevision: string): ProviderConfigSnapshot;
     /** Call only after classifying a request as internal generation, never merely because its model ID is unknown. */

@@ -165,6 +165,8 @@ async function fixture(options: FixtureOptions = {}) {
   async function ready(): Promise<void> {
     await vi.waitFor(() => expect(invoke).toHaveBeenCalledWith('storage:providers-get'));
     await vi.waitFor(() => expect(host()?.textContent).not.toContain('正在载入配置'));
+    // Saved providers start collapsed; these cases exercise the editor itself.
+    host()?.querySelector<HTMLButtonElement>('[data-action^="edit-provider-"]')?.click();
   }
   return {
     dom, document, invoke, calls, dependencies, field, setField, click, ready, host, mountHook,

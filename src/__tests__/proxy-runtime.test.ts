@@ -13,6 +13,7 @@ import { validateCustomModel } from '../schemaValidator';
 import { getGooglePoolStatus, resetGoogleAccountState } from '../googleAccounts';
 import { clearDiagnostics, getDiagnostics } from '../diagnostics';
 import type { GeminiBody } from '../proxy/requestOptions';
+import log from 'electron-log';
 
 vi.mock('electron-log', () => ({ default: { info: vi.fn(), warn: vi.fn(), error: vi.fn(), debug: vi.fn() } }));
 const servers: http.Server[] = [];
@@ -1033,6 +1034,45 @@ describe('real upstream HTTP routing', () => {
     expect((await fetch(url)).status).toBe(503);
     expect(primaryCalls).toBe(1);
     expect(backupCalls).toBe(0);
+  });
+
+  it('names the paused model, its last failure and the retry delay when the circuit skips a request', async () => {
+    const upstream = await serve((_req, res) => {
+      res.writeHead(503);
+      res.end();
+    });
+    const url = await proxy([model(upstream, { circuitBreaker: { failureThreshold: 1, cooldownMs: 30_000 } })]);
+    expect((await fetch(url)).status).toBe(503);
+    const skipped = await fetch(url);
+    expect(skipped.status).toBe(503);
+    expect(skipped.headers.get('retry-after')).toBe('30');
+    const payload = (await skipped.json()) as { error: { message: string } };
+    expect(payload.error.message).toContain('"test" is paused after 1 failed upstream request');
+    expect(payload.error.message).toContain('Upstream returned HTTP 503');
+    expect(payload.error.message).toContain('retry in 30s');
+  });
+
+  it('logs one bounded failure line per request so a transport reset is diagnosable', async () => {
+    const upstream = await serve((_req, res) => {
+      res.writeHead(503);
+      res.end();
+    });
+    const url = await proxy([model(upstream)]);
+    expect((await fetch(url)).status).toBe(503);
+    const lines = (log.warn as unknown as { mock: { calls: unknown[][] } }).mock.calls.map((call) => String(call[0]));
+    expect(lines.some((line) => line.startsWith('[Proxy] Upstream failure: test status=503'))).toBe(true);
+  });
+
+  it('does not pause a model that rejects the request itself with a 4xx status', async () => {
+    let calls = 0;
+    const upstream = await serve((_req, res) => {
+      calls++;
+      res.writeHead(429, { 'retry-after': '0' });
+      res.end();
+    });
+    const url = await proxy([model(upstream, { circuitBreaker: { failureThreshold: 1 } })]);
+    for (let attempt = 0; attempt < 3; attempt++) expect((await fetch(url)).status).toBe(429);
+    expect(calls).toBe(3);
   });
 
   it('handles idle timeout and socket error through a single retry owner', async () => {

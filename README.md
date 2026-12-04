@@ -192,7 +192,7 @@ Saving a provider notifies open settings windows, but it does not prove that the
 | `providers.yaml` | Provider cards and routing. No API keys or private headers; exports omit saved secrets. |
 | `provider_credentials.json` | Encrypted provider keys and private headers, keyed by provider UUID. Deleting a provider removes its entry. |
 | `custom_models.json` | Legacy models used by the IDE adapter, the legacy browser manager and the migration source. It is not rewritten by ordinary YAML saves. |
-| `custom_model_identities.json`, `provider_legacy_aliases.json` | Native identity assignments and retired selector spellings. Keep them with the model configuration when you move or back up a data directory. |
+| `custom_model_identities.json`, `provider_legacy_aliases.json` | Native identity assignments and retired selector spellings. A selector stops being published when a model's ID, effort set or enabled state changes; the previous spelling is recorded here so an earlier selection keeps resolving to the same record after a restart. Keep them with the model configuration when you move or back up a data directory. |
 | `.model-credentials-key` | Local AES-256-GCM key used when OS-backed storage is unavailable. Anyone who can read it can decrypt the local credentials. |
 | `session_models/` | Encrypted per-session configuration mirrors. Credentials are not frozen into them. |
 

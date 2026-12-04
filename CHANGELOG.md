@@ -2,6 +2,36 @@
 
 Release history preserved from the project README. Historical entries describe the behavior of their release; see [compatibility and recovery](docs/compatibility.md) for current installation guidance.
 
+### Unreleased — Provider manager UI
+
+- Saved providers now start collapsed: the manager no longer expands the first record on load, and adding a provider still opens the new draft for editing.
+- Changing a routing mapping no longer rebuilds the page. `set-default`, `set-descendant-target`, `set-rule` and `delete-rule` update the card in place (a rule change rebuilds only that card), keep the chosen value, and revert the control on failure. The host's `storage:providers-changed` echo of a revision this page already applied is ignored instead of re-rendering.
+- Full rebuilds (provider save, delete, external configuration change) restore the focused control and each scrollable ancestor's position, so a rebuild can no longer clamp the view to the top.
+
+### Unreleased — Child-cascade native requests
+
+- A native model request from a child cascade (the executor phase, a subagent or a swarm worker) matched no saved model and was forwarded to Google, so that turn spent Google quota even when the session and the native Executor dropdown used a saved provider model. `routing.descendantNativeTarget` now routes those requests to one saved model; `origin` remains the default, and an unavailable target returns HTTP 503 instead of falling back to Google. Root turns, witnessed native selections, published custom selectors and auxiliary purposes are unchanged.
+- The proxy logs every routed descendant request and one bounded line per native model that is still forwarded, including whether the request carried a child-cascade label, so the policy can be verified without request bodies.
+- Documented that in YAML provider mode `native_model_redirects.json` is only a migration input: generation mapping comes from `routing`, and the global default with per-source rules serves auxiliary purposes only. The previous section described the pre-YAML behavior as current.
+
+### Unreleased — Discovery metadata
+
+- **获取目录 (model discovery)** now keeps the provider catalog's context window, maximum output tokens, input modalities and reasoning advertisement, shows them beside each discovered model (`200k 上下文 · 64k 输出 · 图像 · 推理`), and pre-fills `contextWindow`, `maxTokens`, `input` and `supportsThinking` on the records applied from the directory. A field the user already set is never overwritten, manual records missing from the directory are still retained, and `reasoningEfforts` stays at its schema default: the catalog does not supply selector keys or literal wire values, so none are invented.
+
+### Unreleased — Paused model diagnostics
+
+- A model paused by the same-model circuit breaker answered HTTP 503 `No configured model is currently available.`, which reads as a missing model even though the model was configured and the failure was upstream. The response now names the model, the counted failures, the last bounded failure reason and the remaining delay, and carries `Retry-After`.
+- Only transport failures and 5xx responses count toward the pause: a 4xx rejection (invalid schema, missing credential, 429 rate limit) no longer pauses the model, failures further apart than `failureWindowMs` (default 60 s) start a new count, and the default `failureThreshold` is 5 instead of 3. A burst of resets could previously pause every model of a provider for the whole cooldown.
+- Each failed request now logs one bounded, redacted `[Proxy] Upstream failure:` line with the status, the failed attempt count and the reason. The underlying transport error used to be discarded, so a socket reset and an empty model list produced the same evidence in the log.
+
+### Unreleased — Native generation rejects the reasoning signature this proxy invents
+
+- A conversation that once ran on a saved provider and later used a native Google model failed with `400 INVALID_ARGUMENT` / `Corrupted thought signature.` (`INVALID_THOUGHT_SIGNATURE`). The `openai-responses` translator stores an opaque token in `thoughtSignature` so it can replay its own reasoning item to that provider; the cascade keeps that token in the transcript, and Google rejects it because it did not issue it — the same conversation on the saved provider was fine, which made the failure look model-specific. A native generation now removes those tokens (and a part left with nothing else) on its way to Google, while the reasoning text and tool calls stay. Provider-side replay is unchanged.
+
+### Unreleased — Retired selectors survive a restart
+
+- Editing a model record's upstream `id` keeps the record (its `recordId` is the identity that credentials, routing targets and selections reference) but publishes a new readable selector. The previous spelling was only remembered in memory, so a conversation selected before the change resolved through the retired alias until the proxy restarted and then failed. The previous spelling is now written to `provider_legacy_aliases.json`, so an earlier selection keeps resolving to the same record and picks up the new upstream ID across restarts. The file stays bounded (256 spellings) and a corrupt file is left untouched instead of being overwritten.
+
 ### Unreleased — Orchestrator and Executor dropdowns (opt-in)
 
 - A saved model can opt into Antigravity's native **Orchestrator Model** and **Executor Model** dropdowns with `nativeRoles` (`orchestrator`, `executor` or both), set under **Advanced settings** or in JSON. It is off by default (#75, #80).

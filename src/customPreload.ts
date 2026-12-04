@@ -31,6 +31,7 @@ const PROVIDER_ACTIONS = new Set([
   'storage:providers-save',
   'storage:providers-delete',
   'storage:providers-set-default',
+  'storage:providers-set-descendant-target',
   'storage:providers-set-rule',
   'storage:providers-delete-rule',
   'storage:providers-preview-migration',

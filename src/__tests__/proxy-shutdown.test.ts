@@ -11,6 +11,7 @@ import ts from 'typescript';
 import type { ProxyStartOptions } from '../proxy';
 import * as loopbackSecurity from '../proxy/loopbackSecurity';
 import * as listener from '../proxy/listen';
+import * as thoughtSignatures from '../proxy/thoughtSignatures';
 
 // Run the production listener and shutdown code with real sockets. The model
 // transports are unused: these fixtures simulate a native stream or partial body.
@@ -18,6 +19,7 @@ const compiled = ts.transpileModule(fs.readFileSync('src/proxy.ts', 'utf8'), {
   compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2020, esModuleInterop: true },
 }).outputText;
 const dependencies: Record<string, unknown> = {
+  './proxy/thoughtSignatures': thoughtSignatures,
   http,
   https: {},
   fs,

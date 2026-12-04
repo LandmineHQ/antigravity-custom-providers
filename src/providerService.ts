@@ -135,6 +135,9 @@ export class ProviderService {
       'storage:providers-set-default': (payload: { target: DefaultRoutingTarget; revision: string }) => {
         this.runtime.config.setDefaultTarget(payload.target, payload.revision); return this.get();
       },
+      'storage:providers-set-descendant-target': (payload: { target: DefaultRoutingTarget; revision: string }) => {
+        this.runtime.config.setDescendantNativeTarget(payload.target, payload.revision); return this.get();
+      },
       'storage:providers-set-rule': (payload: { sourceModel: string; target: RoutingTarget; revision: string }) => {
         this.runtime.config.setRule(payload.sourceModel, payload.target, payload.revision); return this.get();
       },

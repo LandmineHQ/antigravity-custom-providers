@@ -170,6 +170,9 @@ export function modelListUrl(apiUrl: string, format: string, provider?: string):
   return url.toString();
 }
 
+/** Catalog spellings that advertise a reasoning control. Values, not selector keys, are what they add. */
+const REASONING_PARAMETERS = new Set(['reasoning', 'reasoning_effort', 'thinking']);
+
 function parseModels(data: unknown, provider?: string): DiscoveredModel[] {
   if (!data || typeof data !== 'object') throw new Error('Provider did not return a JSON model list');
   const root = data as {
@@ -245,7 +248,9 @@ function parseModels(data: unknown, provider?: string): DiscoveredModel[] {
         typeof item.supportsThinking === 'boolean'
           ? item.supportsThinking
           : Array.isArray(item.supported_parameters)
-            ? item.supported_parameters.some((value: unknown) => value === 'reasoning' || value === 'reasoning_effort')
+            ? item.supported_parameters.some(
+              (value: unknown) => typeof value === 'string' && REASONING_PARAMETERS.has(value),
+            )
             : undefined;
       return {
         id: String(nativeWorkers ? item.name || '' : item.id || item.model || item.name || '').replace(/^models\//, ''),

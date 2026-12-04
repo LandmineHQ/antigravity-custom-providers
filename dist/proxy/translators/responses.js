@@ -1,5 +1,6 @@
 "use strict";
 Object.defineProperty(exports, "__esModule", { value: true });
+exports.isProviderReplaySignature = isProviderReplaySignature;
 exports.mapGeminiToResponses = mapGeminiToResponses;
 exports.mapResponsesToGemini = mapResponsesToGemini;
 exports.cleanupResponsesStream = cleanupResponsesStream;
@@ -55,6 +56,22 @@ function replayItem(value, model) {
     }
     catch {
         return undefined;
+    }
+}
+/**
+ * True when this `thoughtSignature` is the opaque token this proxy invents so an OpenAI Responses
+ * reasoning item survives in Gemini-shaped history. Google validates the signatures it issued and
+ * rejects a foreign blob with INVALID_THOUGHT_SIGNATURE, so a native request must not carry one.
+ */
+function isProviderReplaySignature(value) {
+    if (typeof value !== 'string' || value.length > MAX_TEXT * 2)
+        return false;
+    try {
+        const decoded = object(JSON.parse(Buffer.from(value, 'base64').toString('utf8')));
+        return decoded?.kind === SIGNATURE_KIND;
+    }
+    catch {
+        return false;
     }
 }
 function contentParts(parts) {

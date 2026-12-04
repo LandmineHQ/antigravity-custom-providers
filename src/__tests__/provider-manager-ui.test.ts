@@ -26,8 +26,10 @@ let invoke: ReturnType<typeof vi.fn<(action: string, payload?: any) => Promise<a
 function calls(action: string): any[] {
   return invoke.mock.calls.filter(([name]) => name === `storage:providers-${action}`).map(([, payload]) => payload);
 }
-async function mounted(options?: Parameters<typeof mountProviderManager>[2]): Promise<void> {
+async function mounted(options?: Parameters<typeof mountProviderManager>[2], expandFirst = true): Promise<void> {
   controller = mountProviderManager(root, invoke, options); await controller.reload();
+  // Saved providers start collapsed; cases that need the form request it explicitly.
+  if (expandFirst) root.querySelector<HTMLButtonElement>('[data-action^="edit-provider-"]')?.click();
 }
 function field<T extends HTMLInputElement | HTMLSelectElement | HTMLTextAreaElement = HTMLInputElement>(name: string): T {
   const result = root.querySelector(`[data-field="${name}"]`); expect(result, `field ${name}`).not.toBeNull(); return result as T;
@@ -88,6 +90,7 @@ beforeEach(() => {
       if (!validation.valid) return { success: false, error: `invalid draft: ${validation.errors.map((issue) => issue.path).join(',')}` };
       state.config = config;
     } else if (name === 'set-default') state.config!.routing.defaultTarget = copy(payload.target);
+    else if (name === 'set-descendant-target') state.config!.routing.descendantNativeTarget = copy(payload.target);
     else if (name === 'set-rule') {
       const rule = state.config!.routing.rules.find((item) => item.sourceModel === payload.sourceModel);
       if (rule) rule.target = copy(payload.target); else state.config!.routing.rules.push(copy(payload));
@@ -121,6 +124,20 @@ describe('transport-neutral embedded provider manager', () => {
     expect(root.querySelector('style')!.textContent).toContain('Canvas');
     expect(root.querySelector('style')!.textContent).toContain('--vscode-editor-background');
     expect(calls('save')).toHaveLength(0); expect(calls('discover')).toHaveLength(0);
+  });
+
+  it('keeps saved providers collapsed until their editor is requested', async () => {
+    await mounted(undefined, false);
+    expect(root.querySelectorAll('[data-provider-record-id]')).toHaveLength(2);
+    expect(root.querySelector('.pm-provider-body')).toBeNull();
+    const toggle = () => root.querySelector<HTMLButtonElement>('[data-action^="edit-provider-"]')!;
+    expect(toggle().textContent).toBe('编辑');
+    toggle().click();
+    expect(root.querySelectorAll('.pm-provider-body')).toHaveLength(1);
+    expect(toggle().textContent).toBe('收起');
+    expect(field('provider-id').value).toBe('daily');
+    toggle().click();
+    expect(root.querySelector('.pm-provider-body')).toBeNull();
   });
 
   it('creates a valid provider with duplicate upstream IDs, stable UUIDs, and roles opt-in', async () => {
@@ -219,6 +236,63 @@ describe('transport-neutral embedded provider manager', () => {
     click('delete-rule-internal-task'); await saved('delete-rule'); expect(state.config!.routing.rules).toEqual([]);
   });
 
+  it('stores a descendant native target separately from the global default', async () => {
+    await mounted();
+    const selector = field<HTMLSelectElement>('descendant-native-target');
+    expect(selector.value).toBe(JSON.stringify('origin'));
+    const value = [...selector.options].find((option) => option.textContent!.includes('Daily API') && option.textContent!.endsWith('/ max'))!.value;
+    set('descendant-native-target', value); await saved('set-descendant-target');
+    expect(calls('set-descendant-target')[0]).toEqual({ target: { kind: 'model', providerRecordId: PROVIDER, modelRecordId: MODEL, effort: 'max' }, revision: 'revision-0' });
+    expect(calls('set-default')).toHaveLength(0);
+  });
+
+  it('applies mapping changes in place and ignores the host echo of the same revision', async () => {
+    await mounted();
+    const toolbar = root.querySelector('.pm-toolbar'), list = root.querySelector('.pm-provider-list');
+    const selector = field<HTMLSelectElement>('default-target');
+    const value = [...selector.options].find((option) => option.textContent!.includes('Daily API') && option.textContent!.endsWith('/ max'))!.value;
+    set('default-target', value); await saved('set-default');
+    expect(calls('set-default')[0]).toEqual({ target: { kind: 'model', providerRecordId: PROVIDER, modelRecordId: MODEL, effort: 'max' }, revision: 'revision-0' });
+    expect(root.querySelector('.pm-toolbar')).toBe(toolbar);
+    expect(root.querySelector('.pm-provider-list')).toBe(list);
+    expect(selector.value).toBe(value);
+    expect(root.textContent).toContain('已保存');
+    const descendant = field<HTMLSelectElement>('descendant-native-target');
+    const descendantValue = [...descendant.options].find((option) => option.textContent!.includes('Daily API') && option.textContent!.endsWith('/ max'))!.value;
+    set('descendant-native-target', descendantValue); await saved('set-descendant-target');
+    expect(root.querySelector('.pm-toolbar')).toBe(toolbar);
+    expect(descendant.value).toBe(descendantValue);
+    // The host announces the revision this page already applied; it must not replace the page.
+    await controller!.reload();
+    expect(root.querySelector('.pm-toolbar')).toBe(toolbar);
+    expect(selector.isConnected).toBe(true);
+  });
+
+  it('updates only the routing card when a rule is removed', async () => {
+    await mounted();
+    const toolbar = root.querySelector('.pm-toolbar'), list = root.querySelector('.pm-provider-list');
+    expect(root.querySelectorAll('.pm-rule')).toHaveLength(1);
+    click('delete-rule-internal-task'); await saved('delete-rule');
+    expect(root.querySelectorAll('.pm-rule')).toHaveLength(0);
+    expect(state.config!.routing.rules).toEqual([]);
+    expect(root.querySelector('.pm-toolbar')).toBe(toolbar);
+    expect(root.querySelector('.pm-provider-list')).toBe(list);
+  });
+
+  it('reverts a mapping selection and keeps the page when the save fails', async () => {
+    await mounted();
+    const toolbar = root.querySelector('.pm-toolbar');
+    const selector = field<HTMLSelectElement>('default-target');
+    const previous = selector.value;
+    overrides['set-default'] = () => { throw new Error('mapping rejected'); };
+    const value = [...selector.options].find((option) => option.textContent!.includes('Daily API') && option.textContent!.endsWith('/ max'))!.value;
+    set('default-target', value);
+    await vi.waitFor(() => expect(calls('set-default')).toHaveLength(1));
+    await vi.waitFor(() => expect(selector.value).toBe(previous));
+    expect(root.querySelector('.pm-toolbar')).toBe(toolbar);
+    expect(root.textContent).toContain('mapping rejected');
+  });
+
   it('keeps invalid mapping references visible and never silently picks an alternative', async () => {
     state.config!.routing.defaultTarget = { kind: 'model', providerRecordId: PROVIDER, modelRecordId: MANUAL, effort: 'max' };
     await mounted(); expect(field<HTMLSelectElement>('default-target').selectedOptions[0].textContent).toContain('失效目标');
@@ -258,6 +332,59 @@ describe('transport-neutral embedded provider manager', () => {
     expect(state.config!.providers.daily.models.map((model) => model.id)).toEqual(['daily-model', 'manual-only', 'new-remote']);
     expect(calls('discover')[0]).toMatchObject({ providerRecordId: PROVIDER, api: 'openai-completions', baseURL: 'https://example.test/v1' });
     expect(calls('discover')[0]).not.toHaveProperty('apiKey');
+  });
+
+  it('shows catalog capabilities and pre-fills applied models without inventing reasoning efforts', async () => {
+    overrides.discover = () => ({ models: [
+      { id: 'vision-reasoner', name: 'Vision Reasoner', contextWindow: 200000, maxOutputTokens: 64000,
+        supportsVision: true, supportsThinking: true },
+      { id: 'text-model', name: 'Text Model', contextWindow: 8192, supportsVision: false },
+      { id: 'bare-model' },
+    ] });
+    await mounted(); click('discover-models');
+    await vi.waitFor(() => expect(root.textContent).toContain('200k 上下文 · 64k 输出 · 图像 · 推理'));
+    expect(root.textContent).toContain('8.2k 上下文');
+    toggle('discover-vision-reasoner', true); toggle('discover-text-model', true); toggle('discover-bare-model', true);
+    click('apply-discovery');
+    expect(calls('save')).toHaveLength(0);
+    click('save-provider'); await saved('save');
+    const models = state.config!.providers.daily.models;
+    const created = models.find((model) => model.id === 'vision-reasoner')!;
+    expect(created).toMatchObject({ name: 'Vision Reasoner', contextWindow: 200000, maxTokens: 64000,
+      input: ['text', 'image'], supportsThinking: true, nativeRoles: [] });
+    // The catalog says reasoning exists, but a selector key and its wire spelling are user-defined.
+    expect(created.reasoningEfforts).toBe(false);
+    expect(created.defaultReasoningEffort).toBeUndefined();
+    expect(created.recordId).toMatch(/^[a-f0-9-]{36}$/);
+    const text = models.find((model) => model.id === 'text-model')!;
+    expect(text).toMatchObject({ contextWindow: 8192, input: ['text'] });
+    expect(text).not.toHaveProperty('maxTokens');
+    expect(text).not.toHaveProperty('supportsThinking');
+    // An entry without capabilities still yields a text-capable record, matching the runtime default.
+    const bare = models.find((model) => model.id === 'bare-model')!;
+    expect(bare).toMatchObject({ input: ['text'], reasoningEfforts: false });
+    expect(bare).not.toHaveProperty('contextWindow');
+    expect(bare).not.toHaveProperty('name');
+  });
+
+  it('fills only absent fields on an existing record and keeps every user-set capability', async () => {
+    state.config!.providers.daily.models = [
+      { recordId: MODEL, id: 'daily-model', name: 'My daily', contextWindow: 100000, input: ['text'],
+        reasoningEfforts: { high: 'high' }, defaultReasoningEffort: 'high' },
+    ];
+    overrides.discover = () => ({ models: [{ id: 'daily-model', name: 'Catalog name', contextWindow: 200000,
+      maxOutputTokens: 64000, supportsVision: true, supportsThinking: true }] });
+    await mounted(); click('discover-models');
+    await vi.waitFor(() => expect(root.textContent).toContain('200k 上下文'));
+    click('apply-discovery'); click('save-provider'); await saved('save');
+    const model = state.config!.providers.daily.models.find((item) => item.id === 'daily-model')!;
+    expect(model.name).toBe('My daily');
+    expect(model.contextWindow).toBe(100000);
+    expect(model.input).toEqual(['text']);
+    expect(model.maxTokens).toBe(64000);
+    expect(model.supportsThinking).toBe(true);
+    expect(model.reasoningEfforts).toEqual({ high: 'high' });
+    expect(model.defaultReasoningEffort).toBe('high');
   });
 
   it('requires explicit migration preview confirmation and permits provider ID edits', async () => {

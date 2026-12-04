@@ -16,6 +16,7 @@ import type { CustomModel } from '../proxy';
 import * as shared from '../proxy/shared';
 import * as modelUtils from '../proxy/modelUtils';
 import * as modelCatalog from '../proxy/modelCatalog';
+import * as thoughtSignatures from '../proxy/thoughtSignatures';
 import * as modelIdentity from '../modelIdentity';
 import * as customRequest from '../proxy/customRequest';
 import * as modelStore from '../modelStore';
@@ -77,6 +78,7 @@ async function fixture(models: CustomModel[]) {
     './proxy/shared': shared,
     './proxy/modelUtils': modelUtils,
     './proxy/modelCatalog': modelCatalog,
+    './proxy/thoughtSignatures': thoughtSignatures,
     './proxy/subagentRouting': subagentRoutingModule,
     './proxy/subagentModels': subagentModels,
     './proxy/googlePoolFailover': googlePoolFailover,

@@ -148,6 +148,7 @@ import {
   type OrchestratorRoleIds,
 } from './proxy/modelCatalog';
 import { allocateModelIdentities, ModelIdentity } from './modelIdentity';
+import { stripProviderReplaySignatures } from './proxy/thoughtSignatures';
 
 // Custom request transport and model storage
 import { runCustomModelRequest, getProxyMetrics, stopCustomRequests } from './proxy/customRequest';
@@ -206,6 +207,27 @@ function providerRuntime(): import('./providerRuntime').ProviderRuntime | undefi
 /** YAML catalogs are injected before LS conversion, so its authenticated native RPC remains untouched. */
 export function isProviderConfigurationActive(): boolean { return !!providerRuntime(); }
 
+/** A child cascade is identified only by its own labels; a missing or equal ancestor ID is a root turn. */
+function descendantCascade(labels: unknown): boolean {
+  if (!labels || typeof labels !== 'object' || Array.isArray(labels)) return false;
+  const value = labels as Record<string, unknown>;
+  const own = typeof value.cascade_id === 'string' && value.cascade_id ? value.cascade_id : undefined;
+  return [value.root_cascade_id, value.parent_cascade_id]
+    .filter((item): item is string => typeof item === 'string' && item.length > 0)
+    .some((ancestor) => ancestor !== own);
+}
+
+const nativeForwardNotes = new Set<string>();
+/** One bounded line per native model and provenance shape; prompts and bodies are never logged. */
+function noteNativeForward(selectors: unknown[], descendant: boolean): void {
+  const model = selectors.find((item): item is string => typeof item === 'string' && item.length > 0);
+  if (!model) return;
+  const key = `${model}\u0000${descendant}`;
+  if (nativeForwardNotes.has(key) || nativeForwardNotes.size >= 32) return;
+  nativeForwardNotes.add(key);
+  log.info(`[Proxy] Native generation forwarded unchanged: ${model}, descendant=${descendant}`);
+}
+
 function providerGenerationModel(selectors: unknown[], body?: Record<string, unknown>): CustomModel | undefined {
   const runtime = providerRuntime();
   if (!runtime) return undefined;
@@ -215,6 +237,7 @@ function providerGenerationModel(selectors: unknown[], body?: Record<string, unk
     const requestType = typeof body?.requestType === 'string' ? body.requestType :
       typeof body?.request_type === 'string' ? body.request_type : undefined;
     const internal = (require('./providerRuntime') as typeof import('./providerRuntime')).isKnownInternalRequestType(requestType);
+    const descendant = !internal && descendantCascade(labels);
     const selections = (require('./providerNativeSelection') as typeof import('./providerNativeSelection')).getProviderNativeSelectionHost(runtime);
     let provenance: import('./providerRuntime').GenerationProvenance | undefined;
     let unresolved: unknown;
@@ -224,18 +247,24 @@ function providerGenerationModel(selectors: unknown[], body?: Record<string, unk
       // resolve it below, so keep the error until that attempt is known to have failed.
       catch (error) { unresolved = error; }
     }
-    let resolution = runtime.resolve(selectors, { ...provenance, requestType });
+    let resolution = runtime.resolve(selectors, { ...provenance, requestType, descendant });
     if (!internal && !provenance) {
       // Remote Control has no local preload witness; the cascade adopts its own selector.
       const adopted = selections.adoptUnwitnessedSelection(labels, selectors);
       if (adopted) {
         provenance = adopted;
-        resolution = runtime.resolve(selectors, { ...adopted, requestType });
+        resolution = runtime.resolve(selectors, { ...adopted, requestType, descendant });
       } else if (unresolved) throw unresolved;
     }
     // Without the optional native selection bridge there is no witness to require: the request's
     // own published selector identifies the model, exactly like a direct API call.
-    return resolution.kind === 'custom' ? resolution.model : undefined;
+    if (resolution.kind === 'custom') {
+      if (resolution.source === 'descendant-rule')
+        log.info(`[Proxy] Descendant native generation routed to ${resolution.model.displayName} (${resolution.model.externalModelName})`);
+      return resolution.model;
+    }
+    if (!internal) noteNativeForward(selectors, descendant);
+    return undefined;
   } catch (error) {
     // Errors raised across a VM or module boundary are not always `instanceof Error`.
     const message = error instanceof Error ? error.message
@@ -922,9 +951,12 @@ function forwardToGoogle(
   headers['host'] = parsedUrl.host;
   // Incoming request bodies have already been buffered and decoded by Node.
   // Never replay their chunked wire framing together with a content length.
-  headers['content-length'] = String(reqBody.length);
-
   const isGeneration = req.url!.includes('generateContent') || req.url!.includes('streamGenerateContent');
+  // A native generation replays history that a saved provider wrote; the signature this proxy
+  // invented for its own reasoning replay must not reach Google.
+  const outboundBody = isGeneration ? (stripProviderReplaySignatures(reqBody) ?? reqBody) : reqBody;
+  headers['content-length'] = String(outboundBody.length);
+
   const shouldBufferAndModify = isCloudCodeUrl && !isGeneration;
   const failoverEnabled = isCloudCodeUrl && isGeneration && !!resolveGoogleFailoverPool(loadCustomModels(), reqBody);
 
@@ -976,7 +1008,7 @@ function forwardToGoogle(
         void attemptGooglePoolFailover(
           req,
           res,
-          reqBody,
+          outboundBody,
           proxyRes,
           original.toString('utf8'),
           {
@@ -1106,8 +1138,8 @@ function forwardToGoogle(
   });
   trackUpstream(proxyReq);
 
-  if (reqBody) {
-    proxyReq.write(reqBody);
+  if (outboundBody) {
+    proxyReq.write(outboundBody);
   }
   proxyReq.end();
 }

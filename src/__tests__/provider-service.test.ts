@@ -211,6 +211,19 @@ describe('host provider service transactions and redaction', () => {
     call(value, 'save', { base, draft: { ...base, provider: { ...base.provider, displayName: 'Updated' } } });
     expect(call(value, 'get').config.routing.rules).toEqual([{ sourceModel: 'internal', target: 'default' }]);
   });
+  it('stores a descendant native target without touching the global default or rules', () => {
+    const value = initialized(), state = call(value, 'get');
+    const provider = state.config.providers.first, model = provider.models[0];
+    const selected = call(value, 'set-descendant-target', { revision: state.revision,
+      target: { kind: 'model', providerRecordId: provider.recordId, modelRecordId: model.recordId } });
+    expect(selected.config.routing.descendantNativeTarget).toMatchObject({ modelRecordId: model.recordId });
+    expect(selected.config.routing.defaultTarget).toBe('origin');
+    expect(selected.config.routing.rules).toEqual([]);
+    expect(() => call(value, 'set-descendant-target', { revision: state.revision, target: 'origin' }))
+      .toThrow(ProviderRevisionConflict);
+    expect(call(value, 'set-descendant-target', { revision: selected.revision, target: 'origin' })
+      .config.routing.descendantNativeTarget).toBe('origin');
+  });
 });
 
 describe('provider import previews and confirmation', () => {

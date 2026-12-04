@@ -48,6 +48,12 @@ export interface ResponsesRequestBody extends Json {
     tools?: Json[];
     reasoning?: Json;
 }
+/**
+ * True when this `thoughtSignature` is the opaque token this proxy invents so an OpenAI Responses
+ * reasoning item survives in Gemini-shaped history. Google validates the signatures it issued and
+ * rejects a foreign blob with INVALID_THOUGHT_SIGNATURE, so a native request must not carry one.
+ */
+export declare function isProviderReplaySignature(value: unknown): boolean;
 export declare function mapGeminiToResponses(body: unknown, modelName: string, _stateKey?: string): ResponsesRequestBody;
 export declare function mapResponsesToGemini(response: unknown, _stateKey: string, toolSchemas?: ToolSchemas): {
     candidates: ResponsesGeminiCandidate[];

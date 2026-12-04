@@ -153,6 +153,30 @@ function stableSelection(selector) {
     return { modelRecordId: match[1].toLowerCase(), ...(match[2] === undefined ? {} : { effort: match[2] }) };
 }
 const retiredAliasCache = new Map();
+/** Retired spellings grow with every rename; keep the file small by dropping the oldest entries. */
+const MAX_RETIRED_ALIASES = 256;
+/**
+ * Persist a spelling that the catalog stopped publishing so a selection made before the rename or a
+ * model-ID change still resolves after a restart. Best-effort: a read-only or corrupt alias file must
+ * never break catalog publication, and the in-memory alias keeps working for this process.
+ */
+function persistRetiredAlias(directory, alias, target) {
+    try {
+        const filename = path.join(directory, 'provider_legacy_aliases.json');
+        const aliases = readLegacyAliases(directory);
+        if (aliases.has(alias))
+            return;
+        aliases.set(alias, target);
+        const entries = [...aliases.entries()].slice(-MAX_RETIRED_ALIASES);
+        const content = JSON.stringify({ schemaVersion: 1, aliases: Object.fromEntries(entries) }, null, 2) + '\n';
+        const temporary = `${filename}.${process.pid}.tmp`;
+        fs.writeFileSync(temporary, content, { encoding: 'utf8', mode: 0o600 });
+        fs.renameSync(temporary, filename);
+    }
+    catch {
+        /* Routing metadata is optional; resolution reports a corrupt file on its own. */
+    }
+}
 class ProviderRuntime {
     constructor(directory, codec) {
         this.directory = directory;
@@ -191,12 +215,15 @@ class ProviderRuntime {
             for (const [alias, variant] of this.catalog.routing) {
                 if (result.routing.has(alias))
                     continue;
-                this.retiredAliases.set(alias, {
+                const previous = {
                     kind: 'model',
                     providerRecordId: variant.providerRecordId,
                     modelRecordId: variant.modelRecordId,
                     ...(variant.effort === undefined ? {} : { effort: variant.effort }),
-                });
+                };
+                if (!this.retiredAliases.has(alias))
+                    persistRetiredAlias(this.directory, alias, previous);
+                this.retiredAliases.set(alias, previous);
             }
         }
         this.catalog = result;
@@ -305,6 +332,17 @@ class ProviderRuntime {
             if (!internal) {
                 if (mirror && !reservedNative)
                     return this.mirroredModel(mirror, state.config);
+                // A child cascade inherited no witnessed selection and carries no configured selector: the
+                // only remaining decision is the explicit descendant policy, which is off by default.
+                if (provenance.descendant === true) {
+                    const policy = state.config.routing.descendantNativeTarget;
+                    if (policy !== undefined && policy !== 'origin') {
+                        const resolved = (0, providerConfig_1.resolveModelTarget)(state.config, policy, 'routing.descendantNativeTarget');
+                        if (resolved.ok === false)
+                            throw new ProviderRoutingError(resolved.diagnostic.message);
+                        return { kind: 'custom', source: 'descendant-rule', model: this.executionModel(resolved.provider, resolved.model, resolved.effort, resolved.provider) };
+                    }
+                }
                 return { kind: 'origin', source: 'unclassified' };
             }
             const sourceModel = selectors.find((selector) => typeof selector === 'string' && selector.length > 0)?.replace(/^models\//, '');

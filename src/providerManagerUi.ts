@@ -34,6 +34,11 @@ type Draft = Edit & {
   rebase?: Rebase;
 };
 type Preview = { kind: 'migration' | 'import'; token: string; value: any; config?: ProviderConfig; ids: Record<string, string> };
+/** Catalog metadata carried from the model-list endpoint; a field is absent when the endpoint omits it. */
+type DiscoveredEntry = {
+  id: string; name?: string; contextWindow?: number; maxOutputTokens?: number;
+  supportsVision?: boolean; supportsThinking?: boolean;
+};
 const APIS: ProviderApi[] = ['openai-completions', 'openai-responses', 'anthropic-messages', 'google-generative-ai'];
 // Presets only prefill common selector keys; configuration accepts any safe key.
 const EFFORTS: string[] = ['off', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'];
@@ -148,10 +153,11 @@ export function mountProviderManager(
   let state: ProviderManagerState | undefined, active: string | null = null, pending: string | null | undefined;
   let disposed = false, busy = false, request = 0, error = '', info = '', deletePending: string | null = null;
   let preview: Preview | undefined, importYaml = '', importMode: 'merge' | 'replace' = 'merge', importScope = '';
-  let exportYaml: string | undefined, discovered: { id: string; name?: string }[] = [], discoveryOwner = '';
+  let exportYaml: string | undefined, discovered: DiscoveredEntry[] = [], discoveryOwner = '';
   let discoverySelected = new Set<string>(), discoverySearch = '';
   const drafts = new Map<string, Draft>();
   const openDetails = new Set<string>();
+  let routingSection: HTMLElement | undefined;
 
   function element<K extends keyof HTMLElementTagNameMap>(tag: K, text?: string, className?: string): HTMLElementTagNameMap[K] {
     const result = document.createElement(tag);
@@ -185,11 +191,19 @@ export function mountProviderManager(
     wrapper.append(element('span', label)); control.name = field; control.dataset.field = field;
     entries.forEach((entry) => { const option = element('option', entry.label); option.value = entry.value;
       option.disabled = !!entry.disabled; control.append(option); });
-    control.value = value; control.addEventListener('change', () => changed(control.value));
+    control.value = value; control.dataset.committed = value; control.addEventListener('change', () => changed(control.value));
     wrapper.append(control); parent.append(wrapper); return control;
   }
   function notice(parent: HTMLElement, text: string, warning = false): HTMLElement {
     const value = element('div', text, `pm-notice${warning ? ' pm-warning' : ''}`); parent.append(value); return value;
+  }
+  /** Rendered feedback is updated in place so a mapping save never has to rebuild the page. */
+  function updateFeedback(): void {
+    const host = container.querySelector<HTMLElement>('[data-feedback]');
+    if (!host) return;
+    host.replaceChildren();
+    if (error) { const box = notice(host, error); box.classList.add('pm-error'); box.setAttribute('role', 'alert'); }
+    if (info) host.append(element('p', info, 'pm-muted'));
   }
   function cleanMessage(value: unknown): string {
     let message = value instanceof Error ? value.message : typeof value === 'string' ? value : '操作失败，请重试。';
@@ -227,12 +241,22 @@ export function mountProviderManager(
     // Unchanged cards follow new server state. Dirty cards keep their original merge base and all input.
     for (const [id, draft] of drafts) if (!draft.dirty) drafts.delete(id);
     if (active && !drafts.has(active) && !Object.values(state.config?.providers || {}).some((provider) => provider.recordId === active)) active = null;
-    if (!active) active = Object.values(state.config?.providers || {})[0]?.recordId || null;
+  }
+  /** A host echo of a revision this page already applied must not rebuild the DOM. */
+  function sameState(left: ProviderManagerState | undefined, right: ProviderManagerState): boolean {
+    if (!left) return false;
+    return left.revision === right.revision && left.status === right.status && left.error === right.error
+      && left.mode === right.mode && left.canInitialize === right.canInitialize
+      && JSON.stringify(left.config) === JSON.stringify(right.config)
+      && JSON.stringify(left.credentials) === JSON.stringify(right.credentials)
+      && JSON.stringify(left.diagnostics) === JSON.stringify(right.diagnostics)
+      && JSON.stringify(left.refresh) === JSON.stringify(right.refresh);
   }
   async function reload(): Promise<void> {
     const version = ++request;
     try {
       const next = await call('get'); if (disposed || version !== request) return;
+      if (!error && sameState(state, next)) { adopt(next); return; }
       adopt(next); error = ''; render();
     } catch (failure) { if (!disposed && version === request) { error = cleanMessage(failure); render(); } }
   }
@@ -272,6 +296,42 @@ export function mountProviderManager(
     }
     finally { busy = false; if (!disposed) render(); }
   }
+  /**
+   * Mapping edits update one card, not the page. The provider list, scroll position and the
+   * element that received the change all survive, so a dropdown change cannot shift the view.
+   */
+  async function mutateMapping(action: string, payload: unknown, source?: HTMLButtonElement | HTMLSelectElement,
+    settings?: { structural?: boolean }): Promise<boolean> {
+    if (busy || disposed) {
+      // A change rejected while another save is in flight must not leave an unsaved value visible.
+      if (source instanceof HTMLSelectElement && source.dataset.committed !== undefined) source.value = source.dataset.committed;
+      return false;
+    }
+    busy = true; ++request; error = ''; info = '';
+    const committed = source instanceof HTMLSelectElement ? source.dataset.committed : undefined;
+    if (source) source.disabled = true;
+    try {
+      const result = await call(action, payload);
+      const next = result?.config && result?.mode ? result : await call('get');
+      if (disposed) return false;
+      adopt(next); info = '已保存';
+      if (source instanceof HTMLSelectElement) source.dataset.committed = source.value;
+      if (settings?.structural) refreshRoutingCard();
+      updateFeedback();
+      try { options.onChanged?.(); } catch { /* A host callback cannot undo a committed edit. */ }
+      return true;
+    } catch (failure) {
+      if (!disposed) {
+        error = cleanMessage(failure); info = '';
+        if (source instanceof HTMLSelectElement && committed !== undefined) source.value = committed;
+        updateFeedback();
+      }
+      return false;
+    } finally {
+      busy = false;
+      if (!disposed && source) source.disabled = false;
+    }
+  }
   function uuid(): string {
     const crypto = document.defaultView?.crypto || globalThis.crypto;
     if (!crypto?.randomUUID) throw new Error('当前环境缺少安全 UUID 支持，无法创建记录。');
@@ -279,6 +339,36 @@ export function mountProviderManager(
   }
   function newModel(id = '', name?: string): ProviderModel {
     return { recordId: uuid(), id, ...(name ? { name } : {}), nativeRoles: [], reasoningEfforts: false };
+  }
+  function positiveNumber(value: unknown): value is number {
+    return typeof value === 'number' && Number.isSafeInteger(value) && value > 0;
+  }
+  /** Compact count for the discovery list, e.g. 200000 -> 200k and 8192 -> 8.2k. */
+  function tokenCount(value: number): string {
+    if (value < 1000) return String(value);
+    const thousands = value / 1000;
+    return `${Number.isInteger(thousands) ? thousands : Number(thousands.toFixed(1))}k`;
+  }
+  /** Why a discovered model would be pre-filled, shown next to its checkbox. */
+  function discoverySummary(entry: DiscoveredEntry): string {
+    return [
+      entry.contextWindow === undefined ? '' : `${tokenCount(entry.contextWindow)} 上下文`,
+      entry.maxOutputTokens === undefined ? '' : `${tokenCount(entry.maxOutputTokens)} 输出`,
+      entry.supportsVision ? '图像' : '',
+      entry.supportsThinking ? '推理' : '',
+    ].filter(Boolean).join(' · ');
+  }
+  /** Copy catalog metadata into fields the record does not declare; an explicit user value always wins. */
+  function prefillFromCatalog(model: ProviderModel, entry: DiscoveredEntry): void {
+    if (!model.name && entry.name) model.name = entry.name;
+    if (model.contextWindow === undefined && entry.contextWindow !== undefined) model.contextWindow = entry.contextWindow;
+    if (model.maxTokens === undefined && entry.maxOutputTokens !== undefined) model.maxTokens = entry.maxOutputTokens;
+    // The schema only distinguishes text and image input; other modalities have no field to hold them.
+    if (model.input === undefined) model.input = entry.supportsVision ? ['text', 'image'] : ['text'];
+    if (model.supportsThinking === undefined && entry.supportsThinking !== undefined)
+      model.supportsThinking = entry.supportsThinking;
+    // reasoningEfforts stays at its schema default: the catalog advertises that reasoning exists, not the
+    // selector keys or their literal wire values, so a key such as low/high is never invented here.
   }
   function setActive(next: string | null): void {
     active = next; pending = undefined; deletePending = null; discovered = []; discoveryOwner = ''; error = ''; render();
@@ -518,8 +608,16 @@ export function mountProviderManager(
           api: draft.provider.api, baseURL: draft.provider.baseURL,
           ...(draft.apiKey ? { apiKey: draft.apiKey } : {}), ...(draft.provider.apiKeyEnv ? { apiKeyEnv: draft.provider.apiKeyEnv } : {}) });
         if (disposed) return;
-        discovered = Array.isArray(result?.models) ? result.models.filter((item: any) => item && typeof item.id === 'string') : [];
-        discovered = [...new Map(discovered.map((item) => [item.id, { id: item.id, ...(item.name ? { name: item.name } : {}) }])).values()];
+        const entries: any[] = Array.isArray(result?.models)
+          ? result.models.filter((item: any) => item && typeof item.id === 'string') : [];
+        discovered = [...new Map(entries.map((item: any): [string, DiscoveredEntry] => [item.id, {
+          id: item.id,
+          ...(typeof item.name === 'string' && item.name ? { name: item.name } : {}),
+          ...(positiveNumber(item.contextWindow) ? { contextWindow: item.contextWindow } : {}),
+          ...(positiveNumber(item.maxOutputTokens) ? { maxOutputTokens: item.maxOutputTokens } : {}),
+          ...(typeof item.supportsVision === 'boolean' ? { supportsVision: item.supportsVision } : {}),
+          ...(typeof item.supportsThinking === 'boolean' ? { supportsThinking: item.supportsThinking } : {}),
+        }])).values()];
         discoveryOwner = draft.provider.recordId; discoverySearch = '';
         discoverySelected = new Set(draft.provider.models.map((model) => model.id));
       } catch (failure) { error = cleanMessage(failure); }
@@ -527,13 +625,16 @@ export function mountProviderManager(
     }));
     if (discoveryOwner === draft.provider.recordId) {
       section.open = true;
-      section.append(element('p', '已配置模型默认勾选；目录未返回的手工模型会保留。应用到草稿后仍需保存此卡片。', 'pm-muted'));
+      section.append(element('p', '已配置模型默认勾选；目录未返回的手工模型会保留。目录中的上下文窗口、输出上限、图像与推理能力会预填到新模型（已有字段不覆盖），思考档位不会自动猜测。应用到草稿后仍需保存此卡片。', 'pm-muted'));
       const list = element('div');
       function results(): void {
         list.replaceChildren();
-        for (const model of discovered.filter((item) => `${item.id} ${item.name || ''}`.toLowerCase().includes(discoverySearch.toLowerCase())))
-          check(list, `${model.name || model.id} · ${model.id}`, `discover-${model.id}`, discoverySelected.has(model.id),
+        for (const model of discovered.filter((item) => `${item.id} ${item.name || ''}`.toLowerCase().includes(discoverySearch.toLowerCase()))) {
+          const summary = discoverySummary(model);
+          check(list, `${model.name || model.id} · ${model.id}${summary ? `（${summary}）` : ''}`, `discover-${model.id}`,
+            discoverySelected.has(model.id),
             (value) => { if (value) discoverySelected.add(model.id); else discoverySelected.delete(model.id); });
+        }
         if (!list.childElementCount) list.append(element('p', '没有匹配的模型。', 'pm-muted'));
       }
       input(section, '搜索目录', 'discover-search', discoverySearch, (value) => { discoverySearch = value; results(); }); results(); section.append(list);
@@ -541,8 +642,14 @@ export function mountProviderManager(
         try {
           const returned = new Set(discovered.map((model) => model.id));
           draft.provider.models = draft.provider.models.filter((model) => !returned.has(model.id) || discoverySelected.has(model.id));
-          for (const model of discovered) if (discoverySelected.has(model.id) && !draft.provider.models.some((item) => item.id === model.id))
-            draft.provider.models.push(newModel(model.id, model.name));
+          for (const entry of discovered) {
+            if (!discoverySelected.has(entry.id)) continue;
+            const existing = draft.provider.models.filter((model) => model.id === entry.id);
+            if (existing.length) { existing.forEach((model) => prefillFromCatalog(model, entry)); continue; }
+            const created = newModel(entry.id, entry.name);
+            prefillFromCatalog(created, entry);
+            draft.provider.models.push(created);
+          }
           mark(draft); discoveryOwner = ''; render();
         } catch (failure) { error = cleanMessage(failure); render(); }
       }));
@@ -665,19 +772,40 @@ export function mountProviderManager(
     if (!entries.some((entry) => entry.value === selected)) entries.push({ value: selected, label: '失效目标（保留原引用；请选择替代目标）' });
     return entries;
   }
-  function routing(parent: HTMLElement): void {
+  function routing(parent: HTMLElement, existing?: HTMLElement): void {
     const config = state?.config; if (!config) return;
-    const section = element('section', undefined, 'pm-card'); section.append(element('h3', '内部辅助生成映射'),
-      element('p', '选择后立即保存。default 动态跟随全局目标；映射不固定到会话镜像中。', 'pm-muted'));
-    select(section, '全局默认目标', 'default-target', targetValue(config.routing.defaultTarget),
-      targetOptions(false, config.routing.defaultTarget), (value) => { void mutate('set-default', { target: JSON.parse(value), revision: state!.revision }); });
+    const section = existing ?? element('section', undefined, 'pm-card');
+    section.replaceChildren();
+    section.append(element('h3', '内部辅助生成映射'),
+      element('p', '选择后立即保存。default 动态跟随全局目标；映射不固定到会话镜像中。', 'pm-muted'),
+      element('p', '子代理（子会话）中未匹配到已保存模型的原生请求默认保留原生调用；选择目标后改走该模型，主会话不受影响。', 'pm-muted'));
+    const defaultControl = select(section, '全局默认目标', 'default-target', targetValue(config.routing.defaultTarget),
+      targetOptions(false, config.routing.defaultTarget), (value) => {
+        void mutateMapping('set-default', { target: JSON.parse(value), revision: state!.revision }, defaultControl);
+      });
+    const descendantTarget = config.routing.descendantNativeTarget ?? 'origin';
+    const descendantControl = select(section, '子代理原生请求', 'descendant-native-target', targetValue(descendantTarget),
+      targetOptions(false, descendantTarget), (value) => {
+        void mutateMapping('set-descendant-target', { target: JSON.parse(value), revision: state!.revision }, descendantControl);
+      });
     for (const rule of config.routing.rules) {
       const row = element('div', undefined, 'pm-rule'); row.append(element('span', rule.sourceModel));
-      select(row, '此行目标', `rule-${rule.sourceModel}`, targetValue(rule.target), targetOptions(true, rule.target),
-        (value) => { void mutate('set-rule', { sourceModel: rule.sourceModel, target: JSON.parse(value), revision: state!.revision }); });
-      row.append(button('删除映射', `delete-rule-${rule.sourceModel}`, () => mutate('delete-rule', { sourceModel: rule.sourceModel, revision: state!.revision }))); section.append(row);
+      const ruleControl = select(row, '此行目标', `rule-${rule.sourceModel}`, targetValue(rule.target), targetOptions(true, rule.target),
+        (value) => {
+          void mutateMapping('set-rule', { sourceModel: rule.sourceModel, target: JSON.parse(value), revision: state!.revision }, ruleControl);
+        });
+      const remove = button('删除映射', `delete-rule-${rule.sourceModel}`, () =>
+        mutateMapping('delete-rule', { sourceModel: rule.sourceModel, revision: state!.revision }, remove, { structural: true }));
+      row.append(remove); section.append(row);
     }
-    parent.append(section);
+    routingSection = section;
+    if (!existing) parent.append(section);
+  }
+  /** Rule rows change the card's height, so only that card is rebuilt; the rest of the page stays. */
+  function refreshRoutingCard(): void {
+    const section = routingSection;
+    if (!section || !section.isConnected || !section.parentElement || !state?.config) return;
+    routing(section.parentElement, section);
   }
   function safeSummary(value: unknown, depth = 0): string {
     if (depth > 7) return '…';
@@ -772,8 +900,48 @@ export function mountProviderManager(
     }
     parent.append(section);
   }
+  interface ViewSnapshot {
+    scrollers: { element: Element; top: number }[];
+    field?: string;
+    action?: string;
+    selection?: { start: number | null; end: number | null };
+  }
+  /** Replacing every node can clamp an ancestor's scroll position; capture it and the focus first. */
+  function captureView(): ViewSnapshot {
+    const scrollers: { element: Element; top: number }[] = [];
+    const root = document.scrollingElement;
+    if (root && root.scrollTop > 0) scrollers.push({ element: root, top: root.scrollTop });
+    for (let node: Element | null = container; node; node = node.parentElement) {
+      if (node.scrollTop > 0 || node.scrollHeight > node.clientHeight) scrollers.push({ element: node, top: node.scrollTop });
+    }
+    const snapshot: ViewSnapshot = { scrollers };
+    const focused = document.activeElement as HTMLElement | null;
+    if (!focused || !container.contains(focused)) return snapshot;
+    if (focused.dataset.field) snapshot.field = focused.dataset.field;
+    else if (focused.dataset.action) snapshot.action = focused.dataset.action;
+    else return snapshot;
+    if (focused instanceof HTMLInputElement || focused instanceof HTMLTextAreaElement)
+      snapshot.selection = { start: focused.selectionStart, end: focused.selectionEnd };
+    return snapshot;
+  }
+  function restoreView(snapshot: ViewSnapshot): void {
+    for (const entry of snapshot.scrollers) { try { entry.element.scrollTop = entry.top; } catch { /* detached */ } }
+    if (!snapshot.field && !snapshot.action) return;
+    const target = [...container.querySelectorAll<HTMLElement>('[data-field],[data-action]')].find((element) =>
+      snapshot.field ? element.dataset.field === snapshot.field : element.dataset.action === snapshot.action);
+    if (!target) return;
+    try {
+      target.focus({ preventScroll: true });
+      if (snapshot.selection && (target instanceof HTMLInputElement || target instanceof HTMLTextAreaElement))
+        target.setSelectionRange(snapshot.selection.start, snapshot.selection.end);
+    } catch { /* focus is best effort */ }
+  }
   function render(): void {
     if (disposed) return;
+    const view = captureView();
+    try { renderBody(); } finally { restoreView(view); }
+  }
+  function renderBody(): void {
     container.querySelectorAll<HTMLDetailsElement>('details[data-section]').forEach((details) => {
       if (details.open) openDetails.add(details.dataset.section!); else openDetails.delete(details.dataset.section!);
     });
@@ -784,9 +952,8 @@ export function mountProviderManager(
       button('刷新原生模型目录', 'refresh', async () => {
         if (await mutate('refresh', {})) info = '已保存。模型选择器会在下一次目录刷新时显示改动。';
       })); container.append(toolbar);
-    const feedback = element('div'); feedback.setAttribute('aria-live', 'polite');
-    if (error) { const box = notice(feedback, error); box.classList.add('pm-error'); box.setAttribute('role', 'alert'); }
-    if (info) feedback.append(element('p', info, 'pm-muted')); container.append(feedback);
+    const feedback = element('div'); feedback.dataset.feedback = 'true'; feedback.setAttribute('aria-live', 'polite');
+    container.append(feedback); updateFeedback();
     if (!state) { container.append(element('p', error ? '配置尚未载入。' : '正在载入配置…')); return; }
     if (state.error) notice(container, state.error, true);
     if (state.status === 'stale') notice(container, '当前显示上一版有效配置；请先修复主机报告的配置错误。', true);

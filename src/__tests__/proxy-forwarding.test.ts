@@ -15,6 +15,7 @@ import ts from 'typescript';
 import { listenProxy } from '../proxy/listen';
 import { CloudCodeRouting } from '../proxy/cloudCodeRouting';
 import * as modelCatalog from '../proxy/modelCatalog';
+import * as thoughtSignatures from '../proxy/thoughtSignatures';
 import * as modelIdentity from '../modelIdentity';
 import * as customRequest from '../proxy/customRequest';
 import type { ProxyStartOptions } from '../proxy';
@@ -89,6 +90,7 @@ async function fixture(
     './proxy/shared': { startCleanupInterval: vi.fn(), stopCleanupInterval: vi.fn(), recordOfficialQuota },
     './proxy/modelUtils': {},
     './proxy/modelCatalog': modelCatalog,
+    './proxy/thoughtSignatures': thoughtSignatures,
     './modelIdentity': modelIdentity,
     './proxy/subagentRouting': subagentRoutingModule,
     './proxy/subagentModels': subagentModels,
@@ -831,6 +833,42 @@ describe('buffered Google metadata forwarding', () => {
       'https://daily-cloudcode-pa.googleapis.com/v1internal:streamGenerateContent',
     );
     expect(proxy.forwarded[0].headers.authorization).toBe('Bearer forwarding-fixture-token');
+  });
+
+  it('strips a proxy-invented thought signature before replaying history to Google', async () => {
+    const bodies: string[] = [];
+    const upstream = await serve((request, response) => {
+      let body = '';
+      request.setEncoding('utf8');
+      request.on('data', (chunk) => (body += chunk));
+      request.on('end', () => {
+        bodies.push(body);
+        response.writeHead(200, { 'content-type': 'application/json' });
+        response.end('{"candidates":[]}');
+      });
+    });
+    const lookup = vi.fn().mockResolvedValue({ status: 200, body: { paidTier: { usesGcpTos: false } } });
+    const proxy = await fixture(upstream, true, lookup);
+    // Exactly what the OpenAI Responses translator invents so it can replay its own reasoning item.
+    const signature = Buffer.from(
+      JSON.stringify({ kind: 'openai-responses-reasoning-v1', model: 'saved', item: { type: 'reasoning', id: 'rs_a' } }),
+    ).toString('base64');
+    const body = JSON.stringify({
+      model: 'gemini-4-neon-xhigh',
+      project: 'same-project',
+      request: {
+        contents: [
+          { role: 'user', parts: [{ text: 'hello' }] },
+          { role: 'model', parts: [{ text: 'Inspect first.', thought: true, thoughtSignature: signature }] },
+        ],
+      },
+    });
+    const result = await post(proxy.url + '/v1internal:streamGenerateContent', body, true);
+    expect(result.status).toBe(200);
+    expect(bodies).toHaveLength(1);
+    expect(bodies[0]).not.toContain(signature);
+    const forwarded = JSON.parse(bodies[0]) as { request: { contents: { parts: Record<string, unknown>[] }[] } };
+    expect(forwarded.request.contents[1].parts).toEqual([{ text: 'Inspect first.', thought: true }]);
   });
 
   it('reports a failed route lookup without sending generation to an assumed account endpoint', async () => {

@@ -305,6 +305,35 @@ describe('internal request mapping and last-valid YAML', () => {
   });
 });
 
+describe('descendant native policy', () => {
+  it('routes an unmatched native selector from a child cascade only when a target is configured', () => {
+    expect(runtime().resolve(['gemini-4-hydrogen-xhigh'], { requestType: 'agent', descendant: true }))
+      .toEqual({ kind: 'origin', source: 'unclassified' });
+    const config = fixture();
+    config.routing.descendantNativeTarget = plainTarget();
+    save(config);
+    const instance = runtime(config);
+    // A root turn never reaches the policy, even when it is enabled.
+    expect(instance.resolve(['gemini-4-hydrogen-xhigh'], { requestType: 'agent', descendant: false }))
+      .toEqual({ kind: 'origin', source: 'unclassified' });
+    const routed = custom(instance.resolve(['gemini-4-hydrogen-xhigh'], { requestType: 'agent', descendant: true }));
+    expect(routed.source).toBe('descendant-rule');
+    expect(routed.model.modelRecordId).toBe(SECOND);
+    // A published custom selector still resolves on its own instead of being replaced by the policy.
+    expect(custom(instance.resolve([`custom-${MODEL}-high`], { descendant: true })).source).toBe('selector');
+    // Auxiliary purposes keep their own mapping instead of the descendant policy.
+    expect(instance.resolve(['gemini-4-hydrogen-xhigh'], { requestType: 'checkpoint', descendant: true }))
+      .toEqual({ kind: 'origin', source: 'internal-rule' });
+  });
+
+  it('fails closed when the configured descendant target is unavailable', () => {
+    const config = fixture();
+    config.routing.descendantNativeTarget = target(UNKNOWN);
+    save(config);
+    error(() => runtime(config).resolve(['gemini-4-hydrogen-xhigh'], { descendant: true }), /model/i);
+  });
+});
+
 describe('strict legacy aliases and retired native selectors', () => {
   it('resolves exact legacy aliases and validates current availability for every execution', () => {
     const instance = runtime(); aliases({ schemaVersion: 1, aliases: { 'models/old-name': target(), 'old-name': target() } });
@@ -327,6 +356,43 @@ describe('strict legacy aliases and retired native selectors', () => {
     expect(custom(instance.resolve(['old'], { sessionId: 'session' })).model.reasoningEffortWire).toBe('wire-high');
     error(() => instance.resolve(['old']), /model/i);
   });
+
+  it('persists a retired spelling so a model ID change still resolves after a restart', () => {
+    const first = runtime();
+    const oldAlias = variant(first.nativeCatalog()).catalogId;
+    const renamed = fixture();
+    renamed.providers.custom.models[0].id = 'upstream-renamed';
+    save(renamed);
+    // Republishing retires the previous readable ID and records it for the next process.
+    first.nativeCatalog();
+    const stored = JSON.parse(fs.readFileSync(path.join(directory, aliasFile), 'utf8')) as {
+      aliases: Record<string, unknown>;
+    };
+    expect(stored.aliases[oldAlias]).toMatchObject({ modelRecordId: MODEL, effort: 'high' });
+    // A fresh directory has no in-memory alias history: only the persisted file can resolve it.
+    const restarted = fs.mkdtempSync(path.join(os.tmpdir(), 'provider-runtime-restart-'));
+    try {
+      fs.writeFileSync(path.join(restarted, 'providers.yaml'), serializeProviderConfig(renamed), 'utf8');
+      fs.copyFileSync(path.join(directory, aliasFile), path.join(restarted, aliasFile));
+      const instance = new ProviderRuntime(restarted, codec);
+      runtimes.push(instance);
+      expect(custom(instance.resolve([oldAlias])).model.externalModelName).toBe('upstream-renamed');
+    } finally {
+      fs.rmSync(restarted, { recursive: true, force: true });
+    }
+  });
+
+  it('leaves an unreadable alias file untouched while retiring a spelling', () => {
+    const first = runtime();
+    first.nativeCatalog();
+    fs.writeFileSync(path.join(directory, aliasFile), 'not json', 'utf8');
+    const renamed = fixture();
+    renamed.providers.custom.models[0].id = 'upstream-renamed';
+    save(renamed);
+    expect(() => first.nativeCatalog()).not.toThrow();
+    expect(fs.readFileSync(path.join(directory, aliasFile), 'utf8')).toBe('not json');
+  });
+
 
   it.each([
     null, [], { schemaVersion: 2, aliases: {} }, { schemaVersion: 1, aliases: [] },

@@ -199,6 +199,15 @@ class ProviderConfigStore {
             return next;
         });
     }
+    setDescendantNativeTarget(target, expectedRevision) {
+        return this.mutate((current) => {
+            if (current.revision !== expectedRevision)
+                throw new ProviderRevisionConflict(current.revision);
+            const next = clone(current.config);
+            next.routing.descendantNativeTarget = clone(target);
+            return next;
+        });
+    }
     setRule(sourceModel, target, expectedRevision) {
         return this.mutate((current) => {
             if (current.revision !== expectedRevision)

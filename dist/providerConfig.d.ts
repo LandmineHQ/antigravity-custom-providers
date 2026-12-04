@@ -50,6 +50,11 @@ export interface RoutingRule {
 }
 export interface ProviderRouting {
     defaultTarget: DefaultRoutingTarget;
+    /**
+     * Opt-in policy for native generation that belongs to a child cascade and matches no configured
+     * model. Absent or `origin` keeps Google's own model, which is the pre-existing behavior.
+     */
+    descendantNativeTarget?: DefaultRoutingTarget;
     rules: RoutingRule[];
     [key: string]: unknown;
 }

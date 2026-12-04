@@ -14,13 +14,15 @@ export interface GenerationProvenance {
     sessionId?: string;
     role?: SessionModelRole;
     requestType?: string;
+    /** Set only from request labels that place the request in a child cascade; never inferred from a model name. */
+    descendant?: boolean;
     /** Additional internal purposes require positive provenance from the host, never an arbitrary request-body flag. */
     isInternal?: boolean;
 }
 export type ProviderGenerationResolution = {
     kind: 'custom';
     model: CustomModel;
-    source: 'session' | 'selector' | 'internal-rule';
+    source: 'session' | 'selector' | 'internal-rule' | 'descendant-rule';
 } | {
     kind: 'origin';
     source: 'explicit-native' | 'internal-rule' | 'unclassified';

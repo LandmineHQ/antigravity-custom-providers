@@ -1331,6 +1331,50 @@ describe('provider discovery and saved credentials', () => {
     });
   });
 
+  it('reads reasoning advertisement from alternate parameter spellings', async () => {
+    const url = await server((_req, res) =>
+      res.end(
+        JSON.stringify({
+          data: [
+            {
+              id: 'vendor/thinker',
+              name: 'Thinker',
+              context_length: 32000,
+              architecture: { input_modalities: ['text', 'image'], output_modalities: ['text'] },
+              supported_parameters: ['tools', 'thinking'],
+            },
+            {
+              id: 'vendor/writer',
+              name: 'Writer',
+              input_modalities: ['text', 'image'],
+              architecture: { output_modalities: ['text'] },
+              supported_parameters: ['reasoning_effort'],
+            },
+            {
+              id: 'vendor/plain',
+              name: 'Plain',
+              architecture: { input_modalities: ['text'], output_modalities: ['text'] },
+              supported_parameters: ['tools'],
+            },
+          ],
+        }),
+      ),
+    );
+    const { manager } = setup();
+    const found = await manager.discoverModels({ provider: 'custom', apiUrl: `${url}/v1`, apiKey: 'test-key' });
+    expect(found.models).toEqual([
+      {
+        id: 'vendor/thinker',
+        displayName: 'Thinker',
+        contextWindow: 32000,
+        supportsVision: true,
+        supportsThinking: true,
+      },
+      { id: 'vendor/writer', displayName: 'Writer', supportsVision: true, supportsThinking: true },
+      { id: 'vendor/plain', displayName: 'Plain', supportsVision: false, supportsThinking: false },
+    ]);
+  });
+
   it('accepts Together-style top-level arrays and keeps chat models with context limits', async () => {
     const url = await server((_req, res) =>
       res.end(

@@ -79,6 +79,20 @@ function replayItem(value: unknown, model: string): Json | undefined {
     return undefined;
   }
 }
+/**
+ * True when this `thoughtSignature` is the opaque token this proxy invents so an OpenAI Responses
+ * reasoning item survives in Gemini-shaped history. Google validates the signatures it issued and
+ * rejects a foreign blob with INVALID_THOUGHT_SIGNATURE, so a native request must not carry one.
+ */
+export function isProviderReplaySignature(value: unknown): boolean {
+  if (typeof value !== 'string' || value.length > MAX_TEXT * 2) return false;
+  try {
+    const decoded = object(JSON.parse(Buffer.from(value, 'base64').toString('utf8')));
+    return decoded?.kind === SIGNATURE_KIND;
+  } catch {
+    return false;
+  }
+}
 function contentParts(parts: GeminiPart[]): Json[] {
   return parts.flatMap((part): Json[] => {
     if (part.thought) return [];

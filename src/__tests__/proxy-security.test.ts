@@ -13,6 +13,7 @@ import * as loopbackSecurity from '../proxy/loopbackSecurity';
 import * as shared from '../proxy/shared';
 import * as modelUtils from '../proxy/modelUtils';
 import * as modelCatalog from '../proxy/modelCatalog';
+import * as thoughtSignatures from '../proxy/thoughtSignatures';
 import * as modelIdentity from '../modelIdentity';
 import * as customRequest from '../proxy/customRequest';
 import * as modelStore from '../modelStore';
@@ -92,6 +93,7 @@ async function fixture(options: ProxyStartOptions = {}, overrides: Record<string
     ],
   });
   const dependencies: Record<string, unknown> = {
+    './proxy/thoughtSignatures': thoughtSignatures,
     http: {
       ...http,
       createServer: (handler: http.RequestListener) => {

@@ -159,6 +159,8 @@ describe('provider-native IPC host integration', () => {
     const unsubscribe = f.subscribe(() => { void controller.reload(); });
     try {
       await new Promise((resolve) => setTimeout(resolve, 0));
+      // Saved providers start collapsed; the host-notification case needs an open draft.
+      root.querySelector<HTMLButtonElement>('[data-action^="edit-provider-"]')!.click();
       const name = root.querySelector<HTMLInputElement>('[name="provider-display-name"]');
       expect(name).not.toBeNull();
       name!.value = 'Unsaved local draft';

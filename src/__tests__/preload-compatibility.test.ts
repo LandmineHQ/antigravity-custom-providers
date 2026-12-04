@@ -71,6 +71,16 @@ async function fixture(response: Response, withMountHook = false) {
 }
 
 describe('provider manager preload compatibility', () => {
+  it('accepts every provider-manager action the embedded UI can send', () => {
+    const ui = readFileSync(resolve('src/providerManagerUi.ts'), 'utf8');
+    const preloadSource = readFileSync(resolve('src/customPreload.ts'), 'utf8');
+    // The manager calls invoke(`storage:providers-${action}`); the preload allowlist is hand-maintained,
+    // so a new UI action without a matching entry fails at runtime with "Unsupported provider manager action."
+    const actions = new Set([...ui.matchAll(/\b(?:call|mutate)\('([a-z0-9-]+)'/g)].map((match) => match[1]));
+    expect(actions.size).toBeGreaterThan(5);
+    for (const action of actions) expect(preloadSource, action).toContain(`'storage:providers-${action}'`);
+  });
+
   it('runs with Electron alone and preserves vendor preload APIs', async () => {
     const f = await fixture(new Response());
     expect(f.dependencies).toEqual(['electron']);

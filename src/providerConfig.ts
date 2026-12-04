@@ -62,6 +62,11 @@ export interface RoutingRule {
 }
 export interface ProviderRouting {
   defaultTarget: DefaultRoutingTarget;
+  /**
+   * Opt-in policy for native generation that belongs to a child cascade and matches no configured
+   * model. Absent or `origin` keeps Google's own model, which is the pre-existing behavior.
+   */
+  descendantNativeTarget?: DefaultRoutingTarget;
   rules: RoutingRule[];
   [key: string]: unknown;
 }
@@ -329,6 +334,9 @@ function normalize(
     needsWriteback = true;
   }
   checkTarget(routing.defaultTarget, 'routing.defaultTarget', false);
+  // Absence keeps the previous behavior, so loading an older file never rewrites it just to add a policy.
+  if (routing.descendantNativeTarget !== undefined)
+    checkTarget(routing.descendantNativeTarget, 'routing.descendantNativeTarget', false);
   if (routing.rules === undefined) {
     routing.rules = [];
     needsWriteback = true;
@@ -476,6 +484,8 @@ function collectDiagnostics(config: ProviderConfig): ProviderConfigDiagnostic[] 
     if (result.ok === false) diagnostics.push(result.diagnostic);
   };
   inspect(config.routing.defaultTarget, 'routing.defaultTarget');
+  if (config.routing.descendantNativeTarget !== undefined)
+    inspect(config.routing.descendantNativeTarget, 'routing.descendantNativeTarget');
   config.routing.rules.forEach((rule, index) =>
     inspect(rule.target === 'default' ? config.routing.defaultTarget : rule.target, `routing.rules[${index}].target`),
   );

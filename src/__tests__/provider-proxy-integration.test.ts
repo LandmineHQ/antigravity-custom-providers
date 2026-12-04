@@ -16,6 +16,7 @@ import * as cryptoStore from '../cryptoStore';
 import * as shared from '../proxy/shared';
 import * as modelUtils from '../proxy/modelUtils';
 import * as modelCatalog from '../proxy/modelCatalog';
+import * as thoughtSignatures from '../proxy/thoughtSignatures';
 import * as modelIdentity from '../modelIdentity';
 import * as modelStore from '../modelStore';
 import * as schemaValidator from '../schemaValidator';
@@ -36,6 +37,7 @@ const proxyDependencies: Record<string, unknown> = {
   http, https, fs, path, electron: { app: { getPath: () => os.tmpdir(), getAppPath: () => process.cwd() } },
   'electron-log': { info: vi.fn(), warn: vi.fn(), error: vi.fn(), debug: vi.fn() },
   './proxy/shared': shared, './proxy/modelUtils': modelUtils, './proxy/modelCatalog': modelCatalog,
+  './proxy/thoughtSignatures': thoughtSignatures,
   './proxy/subagentRouting': subagentRoutingModule, './proxy/subagentModels': subagentModels,
   './proxy/googlePoolFailover': googlePoolFailover, './proxy/nativeSubagentResponse': nativeSubagentResponse,
   './proxy/cloudCodeRouting': {}, './proxy/customRequest': customRequest, './nativeModelRedirects': nativeModelRedirects,
@@ -328,6 +330,31 @@ describe('production proxy to local API mocks', () => {
     const stranger = await generate('stranger-child', 'unrelated-parent');
     expect(stranger.status).toBe(200);
     expect(upstream.requests).toHaveLength(3);
+  });
+
+  it('applies the descendant native policy to a child cascade instead of forwarding it to Google', async () => {
+    const upstream = await listen((_req, res) => {
+      res.setHeader('content-type', 'application/json');
+      res.end(JSON.stringify({ choices: [{ message: { content: 'descendant-ok' }, finish_reason: 'stop' }] }));
+    });
+    upstreams.push(upstream);
+    const value = config(`${upstream.url}/v1`);
+    value.routing.descendantNativeTarget = { kind: 'model', providerRecordId: PROVIDER, modelRecordId: SECOND };
+    writeConfig(directory, value);
+    runtime = providerRuntimeModule.getProviderRuntime(directory, codec);
+    runtime.credentials.update(PROVIDER, { apiKey: 'descendant-key' });
+    proxy = loadProductionProxy();
+    const port = await proxy.startProxy({ dataDirectory: directory, port: 50994, allowLanguageServerRouting: false });
+    const child = await requestJson(`http://127.0.0.1:${port}/v1internal:generateContent`, {
+      model: 'gemini-4-hydrogen-xhigh', requestType: 'agent',
+      request: { labels: { cascade_id: 'worker-child', root_cascade_id: 'orchestrator-root' },
+        contents: [{ role: 'user', parts: [{ text: 'swarm worker' }] }] },
+    });
+    expect(child.status).toBe(200);
+    expect(JSON.stringify(child.json)).toContain('descendant-ok');
+    expect(upstream.requests).toHaveLength(1);
+    expect(upstream.requests[0].body.model).toBe('fixture-second');
+    expect(upstream.requests[0].req.headers.authorization).toBe('Bearer descendant-key');
   });
 
   it('dispatches the YAML-selected OpenAI Chat model over the real proxy transport', async () => {

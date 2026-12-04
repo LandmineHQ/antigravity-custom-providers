@@ -32,6 +32,9 @@ var __importStar = (this && this.__importStar) || (function () {
         return result;
     };
 })();
+var __importDefault = (this && this.__importDefault) || function (mod) {
+    return (mod && mod.__esModule) ? mod : { "default": mod };
+};
 Object.defineProperty(exports, "__esModule", { value: true });
 exports.getProxyMetrics = getProxyMetrics;
 exports.stopCustomRequests = stopCustomRequests;
@@ -58,6 +61,7 @@ const subagentModels_1 = require("./subagentModels");
 const googlePoolFailover_1 = require("./googlePoolFailover");
 const reasoningReplay_1 = require("./reasoningReplay");
 const responses_1 = require("./translators/responses");
+const electron_log_1 = __importDefault(require("electron-log"));
 const circuits = new circuitBreaker_1.CircuitBreaker();
 const controllers = new Set();
 const counts = {
@@ -88,6 +92,16 @@ class UpstreamError extends Error {
         this.retryAfter = retryAfter;
         this.googleRateLimit = googleRateLimit;
     }
+}
+/** Bounded, redacted description of a transport or translation failure for the log and the pause text. */
+function describeFailure(error) {
+    const value = error;
+    const code = typeof value?.code === 'string' && value.code.length > 0 ? `${value.code}: ` : '';
+    const message = typeof value?.message === 'string' ? value.message : String(error);
+    return `${code}${message}`
+        .replace(/(sk-[A-Za-z0-9._-]{6,}|Bearer\s+[A-Za-z0-9._-]+)/g, '<redacted>')
+        .replace(/[\u0000-\u001f\u007f]/g, ' ')
+        .slice(0, 200);
 }
 function asUpstreamError(error) {
     if (error instanceof subagentRouting_1.SubagentRoutingError)
@@ -252,6 +266,8 @@ async function runCustomModelRequest(res, primary, originalBody, isStream, allMo
     const deadline = Date.now() + (primary.retryBudgetMs ?? Math.max(primary.timeout ?? 120000, 120000));
     let failure = new UpstreamError('No configured model is currently available.', 503);
     let effectiveModel = primary;
+    let failedAttempts = 0;
+    let lastReason = '';
     const diagnostic = (0, diagnostics_1.beginDiagnosticRequest)({
         model: primary.name,
         provider: primary.provider,
@@ -291,6 +307,10 @@ async function runCustomModelRequest(res, primary, originalBody, isStream, allMo
             const circuitKey = JSON.stringify([model.name, model.apiUrl, model.apiFormat || model.provider]);
             if (!circuits.acquire(circuitKey, model.circuitBreaker)) {
                 counts.circuitSkips += 1;
+                // While paused the model is configured and reachable; say so instead of implying a missing model.
+                const blocked = circuits.block(circuitKey, model.circuitBreaker);
+                const seconds = Math.max(1, Math.ceil((blocked?.retryInMs ?? 0) / 1000));
+                failure = new UpstreamError(`Model "${model.displayName || model.name}" is paused after ${blocked?.failures ?? 0} failed upstream request${(blocked?.failures ?? 0) === 1 ? '' : 's'}${blocked?.reason ? ` (last: ${blocked.reason})` : ''}; retry in ${seconds}s.`, 503, true, seconds * 1000);
                 break selectedModel;
             }
             let modelFailed = false;
@@ -658,6 +678,8 @@ async function runCustomModelRequest(res, primary, originalBody, isStream, allMo
                 }
                 catch (error) {
                     failure = asUpstreamError(error);
+                    failedAttempts += 1;
+                    lastReason = describeFailure(error);
                     accountLease?.release({
                         status: failure.status,
                         retryAfterMs: failure.googleRateLimit
@@ -671,7 +693,10 @@ async function runCustomModelRequest(res, primary, originalBody, isStream, allMo
                         break;
                     }
                     if (res.headersSent || upstreamOutput) {
-                        circuits.fail(circuitKey, model.circuitBreaker);
+                        if (failure.status >= 500)
+                            circuits.fail(circuitKey, model.circuitBreaker, lastReason || failure.message);
+                        else
+                            circuits.cancel(circuitKey);
                         break;
                     }
                     if (accountLease &&
@@ -704,16 +729,25 @@ async function runCustomModelRequest(res, primary, originalBody, isStream, allMo
                     clearRequestState(stateKey);
                 }
             }
-            if (modelFailed)
-                circuits.fail(circuitKey, model.circuitBreaker);
-            else
+            // A request-level rejection (4xx) repeats identically for the next caller, so it must not pause
+            // the model; the same-model circuit only tracks outages a later request could outlive.
+            if (modelFailed && failure.status >= 500)
+                circuits.fail(circuitKey, model.circuitBreaker, lastReason || failure.message);
+            else if (!completed)
                 circuits.cancel(circuitKey);
         }
         if (!signal.aborted && !res.writableEnded && !res.destroyed) {
+            // One bounded line per failed request: without it a transport reset is indistinguishable from
+            // an empty model list, which is what made the earlier outage unattributable from the logs.
+            if (!completed)
+                electron_log_1.default.warn(`[Proxy] Upstream failure: ${effectiveModel.displayName || effectiveModel.name} status=${failure.status} attempts=${failedAttempts} reason=${lastReason || failure.message}`);
+            const headers = { 'Content-Type': 'application/json' };
+            if (failure.retryAfter > 0)
+                headers['Retry-After'] = String(Math.max(1, Math.ceil(failure.retryAfter / 1000)));
             if (res.headersSent)
                 res.write(`event: error\ndata: ${JSON.stringify({ error: { message: failure.message, code: failure.status } })}\n\n`);
             else {
-                res.writeHead(failure.status, { 'Content-Type': 'application/json' });
+                res.writeHead(failure.status, headers);
                 res.write(JSON.stringify({ error: { message: failure.message } }));
             }
             res.end();
