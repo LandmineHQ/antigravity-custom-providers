@@ -146,7 +146,8 @@ describe('private YAML runtime', () => {
     asar.extractAll(path.join(f.resources, 'app.asar'), extracted);
     const addon = path.join(extracted, 'dist/modelPatch');
     const load = createRequire(path.join(addon, 'fixture.cjs'));
-    expect(load.resolve('yaml')).toBe(path.join(addon, 'node_modules/yaml/dist/index.js'));
+    // macOS resolves its temporary directory through a /var -> /private/var symlink.
+    expect(fs.realpathSync(load.resolve('yaml'))).toBe(fs.realpathSync(path.join(addon, 'node_modules/yaml/dist/index.js')));
     const yaml = load('yaml');
     const source = '# keep comment\nproviders: {}\nrouting:\n  defaultTarget: origin\n  rules: []\n';
     expect(yaml.parseDocument(source).toJSON().routing.defaultTarget).toBe('origin');
