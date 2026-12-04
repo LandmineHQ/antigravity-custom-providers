@@ -5,7 +5,7 @@ import path from 'node:path';
 import http from 'node:http';
 import { createHash, randomUUID } from 'node:crypto';
 import * as asar from '@electron/asar';
-import { deploy, fingerprint, NATIVE_WEB_BUNDLE_FILE, REQUIRED_BUILD_FILES, stateDirectory } from '../../scripts/deploy.mjs';
+import { deploy, fingerprint, REQUIRED_BUILD_FILES, stateDirectory } from '../../scripts/deploy.mjs';
 import { vendorBinary } from './fixtures/native-frontend';
 import { configureIde } from '../../scripts/ide.mjs';
 import { classifyUpdateProcesses, inspectUpdateInstallation, listWindowsProcesses, parseUpdateArgs, probeWindowsMutexes, updatePreflight } from '../../scripts/update-preflight.mjs';
@@ -293,7 +293,7 @@ describe('Windows update recovery', () => {
     const f = await standalone(); const original = fingerprint(f.resources);
     await deploy(f);
     const before = fingerprint(f.resources);
-    expect(fs.existsSync(path.join(f.resources, 'app.asar.unpacked', NATIVE_WEB_BUNDLE_FILE))).toBe(true);
+    expect(fs.existsSync(path.join(f.resources, 'app.asar'))).toBe(true);
     const hooks = quiet();
     expect(await updatePreflight({ ...f, dist: path.join(f.root, 'absent'), command: 'check' }, hooks)).toMatchObject({ installation: { kind: 'standalone', status: 'managed' } });
     expect(fingerprint(f.resources)).toEqual(before);

@@ -11,10 +11,7 @@ import ts from 'typescript';
 import * as asar from '@electron/asar';
 import {
   deploy,
-  createWebBundleZip,
   fingerprint,
-  NATIVE_WEB_BUNDLE_FILE,
-  planNativeWebBundle,
   planRuntimeDependencies,
   inspectForUpdate,
   parseArgs,
@@ -28,10 +25,7 @@ import {
   sharedLsDefaults,
   sharedLsServer,
 } from './fixtures/shared-ls-runtime';
-import { extractEmbeddedWebBundle, NATIVE_FRONTEND_PATCH_MARKER } from '../../scripts/native-frontend-patch.mjs';
-import { NATIVE_SELECTION_PATCH_MARKER } from '../../scripts/native-selection-patch.mjs';
-
-import { nativeHook, nativeMain, nativeResources, nativeSelectionContracts, vendorBinary } from './fixtures/native-frontend';
+import { vendorBinary } from './fixtures/native-frontend';
 function compileSource(file: string) {
   const filename = fileURLToPath(new URL(`../${file.replace(/\.js$/, '.ts')}`, import.meta.url));
   return ts.transpileModule(fs.readFileSync(filename, 'utf8'), {
@@ -143,115 +137,7 @@ afterEach(() => {
   }
 });
 
-describe('controlled native web bundle and private YAML runtime', () => {
-  it('plans every embedded resource without executing vendor code or writing files', async () => {
-    const f = await fixture();
-    const before = fingerprint(f.resources);
-    const plan = preflight(f);
-    const bundled = extractEmbeddedWebBundle(plan.nativeWebBundle.bytes);
-    expect(plan.nativeWebBundle.resourceCount).toBe(nativeResources.size);
-    expect([...bundled.keys()].sort()).toEqual([...nativeResources.keys()].sort());
-    for (const [name, bytes] of nativeResources) {
-      if (name === 'main.js') {
-        expect(bundled.get(name)!.toString()).toContain(NATIVE_FRONTEND_PATCH_MARKER);
-        expect(bundled.get(name)!.toString()).toContain("throw Error('fixture vendor code must never execute')");
-      } else expect(bundled.get(name)).toEqual(bytes);
-    }
-    expect(plan.nativeWebBundle.path).toBe(path.join(f.resources, 'app.asar.unpacked', NATIVE_WEB_BUNDLE_FILE));
-    expect(plan.runtimePatch.get('dist/languageServer.js')!.toString()).toContain(
-      "require('node:path').resolve(__dirname",
-    );
-    expect(fs.existsSync(plan.nativeWebBundle.path)).toBe(false);
-    expect(fingerprint(f.resources)).toEqual(before);
-    expectNoRestoreData(f.resources);
-  });
-
-  it('packages a readable native ZIP, reapplies from the original binary and restores exact resources', async () => {
-    const f = await fixture();
-    const before = fingerprint(f.resources);
-    const originalBinary = fs.readFileSync(path.join(f.resources, 'bin/language_server.exe'));
-    await deploy(f);
-    const zip = path.join(f.resources, 'app.asar.unpacked', NATIVE_WEB_BUNDLE_FILE);
-    const bytes = fs.readFileSync(zip);
-    expect(bytes.readUInt32LE(0)).toBe(0x04034b50);
-    const bundled = extractEmbeddedWebBundle(bytes);
-    expect(bundled.get('index.html')).toEqual(nativeResources.get('index.html'));
-    expect(bundled.get('assets/fixture.wasm')).toEqual(nativeResources.get('assets/fixture.wasm'));
-    expect(bundled.get('main.js')!.toString().split(NATIVE_FRONTEND_PATCH_MARKER)).toHaveLength(2);
-    expect(bundled.get('main.js')!.toString().split(NATIVE_SELECTION_PATCH_MARKER)).toHaveLength(2);
-    expect(asar.statFile(path.join(f.resources, 'app.asar'), path.normalize(NATIVE_WEB_BUNDLE_FILE)).unpacked).toBe(
-      true,
-    );
-    expect(asar.extractFile(path.join(f.resources, 'app.asar'), path.normalize(NATIVE_WEB_BUNDLE_FILE))).toEqual(bytes);
-    expect(readArchive(f.resources, 'dist/languageServer.js')).toContain(
-      JSON.stringify(`app.asar.unpacked/${NATIVE_WEB_BUNDLE_FILE}`),
-    );
-    expect(fs.readFileSync(path.join(f.resources, 'bin/language_server.exe'))).toEqual(originalBinary);
-    const repeatedPlan = preflight(f);
-    expect(repeatedPlan.vendorFiles.binary).not.toBe(path.join(f.resources, 'bin/language_server.exe'));
-    expect(repeatedPlan.nativeWebBundle.bytes).toEqual(bytes);
-    await deploy(f);
-    expect(fs.readFileSync(zip)).toEqual(bytes);
-    await deploy({ resources: f.resources, restore: true });
-    expect(fingerprint(f.resources)).toEqual(before);
-    expect(fs.existsSync(zip)).toBe(false);
-    expectNoRestoreData(f.resources);
-  });
-
-  it('reads the controlled ZIP through startup args after moving the entire fixture application', async () => {
-    const f = await fixture();
-    await deploy(f);
-    const movedResources = path.resolve(f.root, 'Final App With Spaces', 'resources');
-    expect(path.dirname(path.dirname(movedResources))).toBe(path.resolve(f.root));
-    expect(path.resolve(f.resources)).toBe(path.resolve(f.root, 'App With Spaces', 'resources'));
-    fs.mkdirSync(path.dirname(movedResources));
-    fs.renameSync(f.resources, movedResources);
-    const context: any = {
-      __dirname: path.join(movedResources, 'app.asar', 'dist'),
-      require: (name: string) => {
-        if (name === 'node:path') return path;
-        expect(name).toBe('./modelPatch/proxy');
-        return { startProxy: async () => 61001 };
-      },
-    };
-    // Evaluate only the authored startup fixture, never the vendor frontend kept inside its ZIP.
-    runInNewContext(readArchive(movedResources, 'dist/languageServer.js'), context);
-    const result = await context.startLanguageServer(60123, 'fixture-csrf');
-    const bundle = result.args[result.args.indexOf('--web_bundle_path') + 1];
-    expect(bundle).toBe(path.join(movedResources, 'app.asar.unpacked', NATIVE_WEB_BUNDLE_FILE));
-    expect(extractEmbeddedWebBundle(fs.readFileSync(bundle)).get('main.js')!.toString()).toContain(
-      NATIVE_FRONTEND_PATCH_MARKER,
-    );
-  });
-
-  it('includes the controlled ZIP in integrity checks and refuses to overwrite external changes', async () => {
-    const f = await fixture();
-    await deploy(f);
-    put(path.join(f.resources, 'app.asar.unpacked', NATIVE_WEB_BUNDLE_FILE), 'externally changed ZIP');
-    const changed = fingerprint(f.resources);
-    await expect(deploy({ resources: f.resources, restore: true })).rejects.toThrow('RESTORE_REFUSED');
-    expect(fingerprint(f.resources)).toEqual(changed);
-  });
-
-  it.each(['missing binary', 'unknown ZIP', 'unknown main', 'missing selection contract'])(
-    'fails closed for %s before writing state',
-    async (kind) => {
-      const f = await fixture();
-      const binary = path.join(f.resources, 'bin/language_server.exe');
-      if (kind === 'missing binary') fs.unlinkSync(binary);
-      else if (kind === 'unknown ZIP') put(binary, 'MZ no embedded frontend');
-      else if (kind === 'missing selection contract') put(binary, createWebBundleZip(new Map([
-        ['main.js', Buffer.from(nativeMain.replace(nativeSelectionContracts, ''))],
-      ])));
-      else put(binary, createWebBundleZip(new Map([['main.js', Buffer.from('function unknownFrontend() {}')]])));
-      const before = fingerprint(f.resources);
-      await expect(deploy({ ...f, check: true })).rejects.toThrow(kind === 'missing selection contract'
-        ? 'UNSUPPORTED_NATIVE_SELECTION_FRONTEND' : 'UNSUPPORTED_NATIVE_FRONTEND');
-      expect(fingerprint(f.resources)).toEqual(before);
-      expectNoRestoreData(f.resources);
-    },
-  );
-
+describe('private YAML runtime', () => {
   it('loads the packaged YAML parser and provider config independently of the repository node_modules', async () => {
     const f = await fixture();
     put(path.join(f.dist, 'providerConfig.js'), compileSource('providerConfig.js'));
@@ -296,22 +182,6 @@ describe('controlled native web bundle and private YAML runtime', () => {
     expect(() => planRuntimeDependencies(yaml)).toThrow('DEPENDENCY_MISSING');
     put(path.join(yaml, 'dist/index.js'), "require('not-a-builtin');");
     expect(() => planRuntimeDependencies(yaml)).toThrow('DEPENDENCY_MISSING');
-  });
-
-  it('refuses unsafe resources and preserves deterministic ZIP bytes', () => {
-    const first = createWebBundleZip(nativeResources);
-    expect(createWebBundleZip(new Map([...nativeResources].reverse()))).toEqual(first);
-    const vector = createWebBundleZip(new Map([['main.js', Buffer.from('123456789')]]));
-    expect(vector.readUInt32LE(14)).toBe(0xcbf43926); // Standard CRC-32 test vector.
-    const end = vector.length - 22;
-    const directory = vector.readUInt32LE(end + 16);
-    expect(vector.readUInt32LE(directory)).toBe(0x02014b50);
-    expect(vector.readUInt32LE(directory + 16)).toBe(0xcbf43926);
-    expect(vector.readUInt32LE(directory + 42)).toBe(0);
-    expect(() => createWebBundleZip(new Map([['../main.js', Buffer.from(nativeMain)]]))).toThrow(
-      'UNSUPPORTED_NATIVE_FRONTEND',
-    );
-    expect(() => planNativeWebBundle(Buffer.from('unknown native version'))).toThrow('UNSUPPORTED_NATIVE_FRONTEND');
   });
 });
 

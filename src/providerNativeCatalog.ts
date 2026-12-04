@@ -62,6 +62,7 @@ const EFFORT_LABELS: Record<ReasoningEffort, string> = {
   xhigh: 'Extra',
   max: 'Max',
 };
+const NATIVE_SUFFIX_EFFORTS = new Set(['low', 'medium', 'high', 'xhigh', 'max']);
 const COLLECTIONS = ['models', 'availableModels', 'available_models'] as const;
 const GROUP_COLLECTIONS = ['groupedModels', 'grouped_models'] as const;
 const object = (value: unknown): value is Record<string, unknown> =>
@@ -377,10 +378,13 @@ export function buildProviderNativeCatalog(
     });
     // Native ZW matches eligibility after stripping the effort suffix. Publish the family once;
     // the individual catalog IDs and placeholder enums still identify each selectable variant.
-    // ZW matches the effort-stripped catalog ID, so both the stable family and the readable base
-    // must be listed or the role menu would drop one of the spellings.
+    // The native filter compares the effort-stripped catalog ID with a role entry. Family and
+    // readable base cover every suffix the native pattern strips; an effort it does not strip
+    // (off/minimal) needs its exact variant ID, which keeps the arrays short for common efforts.
     const readableBase = readableByModel.get(spec.modelRecordId);
-    const roleIds = readableBase && readableBase !== spec.familyId ? [spec.familyId, readableBase] : [spec.familyId];
+    const unlisted = spec.effort !== undefined && !NATIVE_SUFFIX_EFFORTS.has(spec.effort) ? [spec.catalogId] : [];
+    const roleIds = [...new Set([spec.familyId, readableBase, ...unlisted]
+      .filter((id): id is string => typeof id === 'string' && id.length > 0))];
     if (spec.model.nativeRoles?.includes('orchestrator'))
       for (const id of roleIds) if (!roles.orchestrators.includes(id)) roles.orchestrators.push(id);
     if (spec.model.nativeRoles?.includes('executor'))

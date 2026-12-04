@@ -1049,8 +1049,10 @@ function mountProviderManager(root, invoke, options = {}) {
         container.append(style);
         container.append(element('h2', 'Provider 与模型管理'));
         const toolbar = element('div', undefined, 'pm-toolbar');
-        toolbar.append(button('重新载入', 'reload', () => reload()), button('刷新原生模型目录', 'refresh', async () => { if (await mutate('refresh', {}))
-            info = '已请求刷新目录'; }));
+        toolbar.append(button('重新载入', 'reload', () => reload()), button('刷新原生模型目录', 'refresh', async () => {
+            if (await mutate('refresh', {}))
+                info = '已保存。模型选择器会在下一次目录刷新时显示改动。';
+        }));
         container.append(toolbar);
         const feedback = element('div');
         feedback.setAttribute('aria-live', 'polite');

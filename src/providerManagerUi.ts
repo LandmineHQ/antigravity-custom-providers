@@ -720,7 +720,9 @@ export function mountProviderManager(
     container.append(element('h2', 'Provider 与模型管理'));
     const toolbar = element('div', undefined, 'pm-toolbar'); toolbar.append(
       button('重新载入', 'reload', () => reload()),
-      button('刷新原生模型目录', 'refresh', async () => { if (await mutate('refresh', {})) info = '已请求刷新目录'; })); container.append(toolbar);
+      button('刷新原生模型目录', 'refresh', async () => {
+        if (await mutate('refresh', {})) info = '已保存。模型选择器会在下一次目录刷新时显示改动。';
+      })); container.append(toolbar);
     const feedback = element('div'); feedback.setAttribute('aria-live', 'polite');
     if (error) { const box = notice(feedback, error); box.classList.add('pm-error'); box.setAttribute('role', 'alert'); }
     if (info) feedback.append(element('p', info, 'pm-muted')); container.append(feedback);

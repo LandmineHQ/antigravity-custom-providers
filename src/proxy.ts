@@ -233,15 +233,8 @@ function providerGenerationModel(selectors: unknown[], body?: Record<string, unk
         resolution = runtime.resolve(selectors, { ...adopted, requestType });
       } else if (unresolved) throw unresolved;
     }
-    // Native custom conversations must complete their host persistence acknowledgement first.
-    // Ad-hoc API calls without native cascade metadata remain supported.
-    if (!internal && !provenance && resolution.kind === 'custom' && labels && typeof labels === 'object' &&
-        typeof (labels as Record<string, unknown>).cascade_id === 'string') {
-      const ancestor = (labels as Record<string, unknown>).parent_cascade_id ?? (labels as Record<string, unknown>).root_cascade_id;
-      throw new NativeModelRedirectError(typeof ancestor === 'string'
-        ? 'This descendant request inherited a custom model without a witnessed selection; select the model in this conversation before generating.'
-        : 'Native session selection was not acknowledged. Reload the native page and reselect the model before generating.');
-    }
+    // Without the optional native selection bridge there is no witness to require: the request's
+    // own published selector identifies the model, exactly like a direct API call.
     return resolution.kind === 'custom' ? resolution.model : undefined;
   } catch (error) {
     // Errors raised across a VM or module boundary are not always `instanceof Error`.

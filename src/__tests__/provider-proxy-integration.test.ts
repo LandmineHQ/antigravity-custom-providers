@@ -243,10 +243,11 @@ describe('production proxy to local API mocks', () => {
     expect(runtime.sessions.load('adopted-child')?.selections.chat?.modelRecordId?.toLowerCase())
       .toBe(MODEL.toLowerCase());
     expect(latest.requests).toHaveLength(2);
-    // A descendant of an unrelated, untracked ancestor is still refused before any upstream.
+    // Without the optional native selection bridge, a descendant with an unrelated ancestor
+    // resolves by its own published selector, exactly like a direct API call.
     const stranger = await generate(high.catalogId, 'stranger-child', 'untracked-parent');
-    expect(stranger.status).toBe(503);
-    expect(original.requests).toHaveLength(3); expect(latest.requests).toHaveLength(2);
+    expect(stranger.status).toBe(200);
+    expect(original.requests).toHaveLength(3); expect(latest.requests).toHaveLength(3);
   });
 
   it('routes an acknowledged side question with its own mirror while keeping the parent unchanged', async () => {
@@ -323,10 +324,10 @@ describe('production proxy to local API mocks', () => {
     expect(runtime.sessions.load('remote-root-session')?.selections.chat?.modelRecordId?.toLowerCase())
       .toBe(MODEL.toLowerCase());
 
-    // A descendant of an unrelated, untracked ancestor is still refused.
+    // A descendant with an unrelated ancestor resolves by its own published selector.
     const stranger = await generate('stranger-child', 'unrelated-parent');
-    expect(stranger.status).toBe(503);
-    expect(upstream.requests).toHaveLength(2);
+    expect(stranger.status).toBe(200);
+    expect(upstream.requests).toHaveLength(3);
   });
 
   it('dispatches the YAML-selected OpenAI Chat model over the real proxy transport', async () => {

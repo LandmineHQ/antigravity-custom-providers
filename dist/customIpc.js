@@ -41,76 +41,18 @@ const cryptoStore = __importStar(require("./cryptoStore"));
 const modelManagement_1 = require("./modelManagement");
 const modelActions_1 = require("./modelActions");
 const providerManagement_1 = require("./providerManagement");
-const providerNativeSelection_1 = require("./providerNativeSelection");
-const node_crypto_1 = require("node:crypto");
 function registerCustomModelHandlers(getNativeWindows = () => electron_1.BrowserWindow.getAllWindows()) {
     const manager = (0, modelManagement_1.createModelManager)(path.join(electron_1.app.getPath('home'), '.gemini', 'antigravity'), cryptoStore, (url) => electron_1.shell.openExternal(url));
-    const publishedVariantIds = new WeakMap();
     const providers = (0, providerManagement_1.createProviderManagement)(manager, cryptoStore, { refresh: async () => {
+            // The addon no longer injects a native refresh hook: tell open windows the configuration
+            // changed and let the language server's next catalog fetch pick the models up, exactly like
+            // the original version-agnostic integration.
             const windows = getNativeWindows().filter((win) => !win.isDestroyed());
-            if (!windows.length)
-                throw new Error('No active native frontend can confirm a model refresh.');
-            const catalog = providers.runtime.nativeCatalog();
-            const expected = catalog.variants.map((variant) => variant.catalogId);
-            const currentIds = new Set(expected);
-            const results = await Promise.allSettled(windows.map(async (win) => {
-                // A successful sibling must not erase this window's pending deletion checks.
-                const removed = [...(publishedVariantIds.get(win.webContents) || [])].filter((id) => !currentIds.has(id));
-                const result = await win.webContents.executeJavaScript(`(async()=>{const bridge=globalThis.__agyNativeModelBridge;if(!bridge?.refresh)throw new Error('Native model refresh bridge is unavailable');if(!bridge.capabilities?.roles)throw new Error('Native role refresh bridge is unavailable');return bridge.refresh(${JSON.stringify(expected)},${JSON.stringify(removed)},${JSON.stringify(catalog.roles)});})()`, false);
-                if (result?.confirmed === true)
-                    publishedVariantIds.set(win.webContents, currentIds);
-                return result;
-            }));
-            const confirmed = results.filter((result) => result.status === 'fulfilled' && result.value?.confirmed === true);
-            if (!confirmed.length)
-                throw new Error('Native model refresh was not confirmed.');
             for (const win of windows)
                 win.webContents.send('storage:providers-changed');
-            return { confirmed: true, windows: confirmed.length };
+            return { confirmed: false, deferred: true, windows: windows.length,
+                reason: 'Saved. The native picker shows the change on its next catalog refresh.' };
         } });
-    const selectionHost = (0, providerNativeSelection_1.getProviderNativeSelectionHost)(providers.runtime);
-    const relays = new Map();
-    const attachedWindows = new WeakSet();
-    const attachWindow = (win, startNow = false) => {
-        if (typeof win.webContents.executeJavaScript !== 'function' || attachedWindows.has(win))
-            return;
-        attachedWindows.add(win);
-        const scopeId = `desktop-${(0, node_crypto_1.randomUUID)()}`;
-        let attachmentVersion = 0;
-        const attach = async () => {
-            const version = ++attachmentVersion;
-            const previous = relays.get(win);
-            if (previous) {
-                relays.delete(win);
-                await previous.close();
-            }
-            if (win.isDestroyed() || version !== attachmentVersion)
-                return;
-            const relay = (0, providerNativeSelection_1.connectNativeSelectionRelay)(selectionHost, (source) => win.webContents.executeJavaScript(source, false), { scopeId, onError: () => console.warn('[Model Patch] Native selection synchronization is unavailable; refresh the native page before custom generation.') });
-            relays.set(win, relay);
-            try {
-                await relay.ready;
-            }
-            catch { /* Unsupported frontend stays visibly unavailable; no guessed session binding. */ }
-        };
-        win.webContents.on('did-finish-load', () => { void attach(); });
-        win.on('closed', () => {
-            attachmentVersion++;
-            const relay = relays.get(win);
-            relays.delete(win);
-            if (relay)
-                void relay.close();
-        });
-        if (startNow)
-            void attach();
-    };
-    if (typeof electron_1.app.on === 'function') {
-        electron_1.app.on('browser-window-created', (_event, win) => attachWindow(win));
-        electron_1.app.on('will-quit', () => { for (const relay of relays.values())
-            void relay.close(); relays.clear(); });
-    }
-    for (const win of electron_1.BrowserWindow.getAllWindows())
-        attachWindow(win, true);
     let observedRevision;
     let observedStatus;
     let notification;

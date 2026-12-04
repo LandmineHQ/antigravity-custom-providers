@@ -2,6 +2,10 @@
 
 本记录针对安装版 Antigravity standalone 2.37.0，以及 2026-12-02 至 2026-12-03 的本地调查与验收。它区分源码实现、自动化回归、已部署代码和实机结果；Remote Control 本轮保持暂停。以下保留前次部署受阻记录，最新状态见末节。
 
+> **2026-12-03 起的架构变化：前端补丁已移除。**
+> 补丁面回到三处稳定的扩展点：`dist/main.js` 的 `app.whenReady()`、`dist/languageServer.js` 的 `startLanguageServer`、`dist/preload.js` 末尾追加。语言服务器内嵌的 Web UI 保持厂商原样，不再注入 `bjc`/`J$b`/`C$b` 或选择事件桥，也不再通过 `--web_bundle_path` 替换前端包。
+> 因此本文中“前端刷新桥”“`__agyNativeModelBridge.refresh`”“选择中继”等章节描述的是**已删除**的实现，保留作为调查记录。当前行为：保存 provider 后只通知窗口配置已变更，模型在选择器下一次目录拉取时出现；角色在服务端写入 Mendel 标志（含每个变体的完整 id）后由原生过滤器匹配。
+
 ## 原生列表实际读取什么
 
 原生 Redux 根状态中的 `userStatus.cascadeModelConfigData.clientModelConfigs` 提供模型选项；`groupedModels` 提供 family、显示名称和 effort 分组。模型配置写入磁盘、代理输出目录，以及前端 store 更新是不同步骤。仅保存 provider，不能证明当前窗口已经更新。

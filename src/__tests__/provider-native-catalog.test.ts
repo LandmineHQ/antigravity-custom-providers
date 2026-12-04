@@ -204,8 +204,9 @@ describe('provider native effort catalog', () => {
     expect(result.variants[0]).not.toHaveProperty('wireEffort');
     expect(result.variants[1]).toMatchObject({ effort: 'minimal', wireEffort: 'tiny', omitReasoningEffort: false });
     expect(result.roles).toEqual({
-      orchestrators: [family, visible],
-      executors: [family, visible],
+      // off/minimal are not stripped by the native effort pattern, so their exact variant IDs join the list.
+      orchestrators: [family, visible, `${visible}-off`, `${visible}-minimal`],
+      executors: [family, visible, `${visible}-off`, `${visible}-minimal`],
     });
     expect(result.diagnostics).toEqual([]);
     expect((result.catalog.groupedModels as Record<string, unknown>)[family]).toMatchObject({
@@ -227,8 +228,8 @@ describe('provider native effort catalog', () => {
       model.nativeRoles = [role];
       const result = buildProviderNativeCatalog(config, identities(config));
       expect(result.roles).toEqual({
-        orchestrators: role === 'orchestrator' ? [family, visible] : [],
-        executors: role === 'executor' ? [family, visible] : [],
+        orchestrators: role === 'orchestrator' ? [family, visible, `${visible}-off`, `${visible}-minimal`] : [],
+        executors: role === 'executor' ? [family, visible, `${visible}-off`, `${visible}-minimal`] : [],
       });
       expect(result.diagnostics).toEqual([]);
       expect(new Set(result.variants.map((variant) => variant.placeholderId)).size).toBe(efforts.length);
