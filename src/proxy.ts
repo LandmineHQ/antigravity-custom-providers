@@ -1779,8 +1779,12 @@ function handleRequest(req: http.IncomingMessage, res: http.ServerResponse): voi
         const reqJson = JSON.parse(bodyStr) as Record<string, unknown>;
         const modelName = reqJson.model;
         const modelId = reqJson.modelId ?? reqJson.model_id;
+        // Type and size separate an ordinary chat turn from a compaction/checkpoint hook and show
+        // how much context the provider was asked to absorb before it stalled.
         log.info(
-          `[Proxy] Cloud Code generation request model: ${modelName}, modelId: ${modelId}, url: ${req.url}, bodyKeys: ${Object.keys(reqJson).join(',')}`,
+          `[Proxy] Cloud Code generation request model: ${modelName}, modelId: ${modelId}, requestType: ${String(
+            reqJson.requestType ?? reqJson.request_type ?? '',
+          )}, bytes: ${Buffer.byteLength(bodyStr)}, url: ${req.url}, bodyKeys: ${Object.keys(reqJson).join(',')}`,
         );
         {
           const customModels = loadCustomModels();

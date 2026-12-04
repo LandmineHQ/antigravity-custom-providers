@@ -64,6 +64,12 @@ const responses_1 = require("./translators/responses");
 const electron_log_1 = __importDefault(require("electron-log"));
 const circuits = new circuitBreaker_1.CircuitBreaker();
 const controllers = new Set();
+/**
+ * An executor turn carries the whole conversation plus tool schemas, and a provider can need minutes
+ * before it streams the first token; the former 120 s attempt budget cut those turns mid-upload.
+ */
+const DEFAULT_REQUEST_TIMEOUT_MS = 600000;
+const DEFAULT_IDLE_TIMEOUT_MS = 30000;
 const counts = {
     requests: 0,
     active: 0,
@@ -253,6 +259,17 @@ async function runCustomModelRequest(res, primary, originalBody, isStream, allMo
     const controller = new AbortController();
     const { signal } = controller;
     const requestId = (0, crypto_1.randomUUID)();
+    const startedAt = Date.now();
+    let requestBytes = 0;
+    try {
+        requestBytes = Buffer.byteLength(JSON.stringify(originalBody));
+    }
+    catch {
+        requestBytes = 0;
+    }
+    let emittedParts = 0;
+    /** Cleared by the first forwarded part: from then on only the idle timeout may end the attempt. */
+    let responseStartTimer;
     controllers.add(controller);
     counts.requests += 1;
     counts.active += 1;
@@ -263,7 +280,7 @@ async function runCustomModelRequest(res, primary, originalBody, isStream, allMo
     res.once('close', onClose);
     let completed = false;
     let upstreamOutput = false;
-    const deadline = Date.now() + (primary.retryBudgetMs ?? Math.max(primary.timeout ?? 120000, 120000));
+    const deadline = Date.now() + (primary.retryBudgetMs ?? Math.max(primary.timeout ?? DEFAULT_REQUEST_TIMEOUT_MS, 120000));
     let failure = new UpstreamError('No configured model is currently available.', 503);
     let effectiveModel = primary;
     let failedAttempts = 0;
@@ -293,6 +310,11 @@ async function runCustomModelRequest(res, primary, originalBody, isStream, allMo
                 'X-Accel-Buffering': 'no',
             });
         res.write(`data: ${JSON.stringify(envelope(response, cloudEnvelope))}\n\n`);
+        emittedParts += 1;
+        if (responseStartTimer) {
+            clearTimeout(responseStartTimer);
+            responseStartTimer = undefined;
+        }
     };
     try {
         const model = primary;
@@ -343,8 +365,8 @@ async function runCustomModelRequest(res, primary, originalBody, isStream, allMo
                     }
                 };
                 let request;
+                let attemptTimeout;
                 let accountLease;
-                let totalTimer;
                 let headerLatencyMs;
                 const abort = () => request?.destroy(new Error('Cancelled'));
                 try {
@@ -438,8 +460,19 @@ async function runCustomModelRequest(res, primary, originalBody, isStream, allMo
                     const upstream = await new Promise((resolve, reject) => {
                         request = (url.protocol === 'https:' ? https : http).request(url, { method: 'POST', headers, rejectUnauthorized: !model.allowUnauthorized }, resolve);
                         request.once('error', reject);
-                        request.setTimeout(model.idleTimeout ?? 30000, () => request?.destroy(new UpstreamError('Upstream idle timeout.', 504)));
-                        totalTimer = setTimeout(() => request?.destroy(new UpstreamError('Upstream request timeout.', 504)), Math.min(model.timeout ?? 120000, remaining));
+                        request.setTimeout(model.idleTimeout ?? DEFAULT_IDLE_TIMEOUT_MS, () => {
+                            attemptTimeout = new UpstreamError('Upstream idle timeout.', 504);
+                            request?.destroy(attemptTimeout);
+                        });
+                        // A generation that is streaming is making progress: only the idle timeout may end it.
+                        // This budget therefore measures the wait for the first produced part, not the whole turn.
+                        const startBudget = Math.min(model.timeout ?? DEFAULT_REQUEST_TIMEOUT_MS, remaining);
+                        responseStartTimer = setTimeout(() => {
+                            if (upstreamOutput || signal.aborted)
+                                return;
+                            attemptTimeout = new UpstreamError(`Upstream produced no output within ${Math.max(1, Math.round(startBudget / 1000))}s.`, 504);
+                            request?.destroy(attemptTimeout);
+                        }, startBudget);
                         signal.addEventListener('abort', abort, { once: true });
                         request.end(JSON.stringify(payload));
                     });
@@ -455,10 +488,10 @@ async function runCustomModelRequest(res, primary, originalBody, isStream, allMo
                             : '';
                         // Provider-side failures are otherwise opaque to the user; keep a bounded, redacted copy.
                         if (!cloudCode && errorBody)
-                            process.stderr.write(`[Proxy] Provider ${status} response at ${new Date().toISOString()} (${model.name}): ${errorBody
+                            electron_log_1.default.warn(`[Proxy] Provider ${status} response at ${new Date().toISOString()} (${model.name}): ${errorBody
                                 .replace(/(sk-[A-Za-z0-9._-]{6,}|Bearer\s+[A-Za-z0-9._-]+)/g, '<redacted>')
                                 .replace(/[\u0000-\u001f\u007f]/g, ' ')
-                                .slice(0, 400)}\n`);
+                                .slice(0, 400)}`);
                         const decision = cloudCode && (0, googlePoolFailover_1.isGoogleQuotaFailure)(status, errorBody)
                             ? (0, googlePoolPolicy_1.classifyGoogleRateLimit)(errorBody, upstream.headers['retry-after'])
                             : undefined;
@@ -673,13 +706,18 @@ async function runCustomModelRequest(res, primary, originalBody, isStream, allMo
                     completed = true;
                     accountLease?.release({ status, latencyMs: headerLatencyMs });
                     counts.succeeded += 1;
+                    // One bounded line per finished generation: the proxy is otherwise invisible about
+                    // whether a slow turn produced anything before the client gave up.
+                    electron_log_1.default.info(`[Proxy] Generation finished: ${effectiveModel.displayName || effectiveModel.name} parts=${emittedParts} durationMs=${Date.now() - startedAt} bytes=${requestBytes} stream=${isStream}`);
                     res.end();
                     return;
                 }
                 catch (error) {
-                    failure = asUpstreamError(error);
+                    // Destroying a request whose response is already open surfaces as ECONNRESET "aborted";
+                    // report the timer that actually ended the attempt instead of a connection reset.
+                    failure = attemptTimeout ?? asUpstreamError(error);
                     failedAttempts += 1;
-                    lastReason = describeFailure(error);
+                    lastReason = attemptTimeout ? failure.message : describeFailure(error);
                     accountLease?.release({
                         status: failure.status,
                         retryAfterMs: failure.googleRateLimit
@@ -709,8 +747,10 @@ async function runCustomModelRequest(res, primary, originalBody, isStream, allMo
                         counts.retries += 1;
                         // Tear down the old attempt before waiting; timeout and error cannot each schedule a retry.
                         request?.destroy();
-                        if (totalTimer)
-                            clearTimeout(totalTimer);
+                        if (responseStartTimer) {
+                            clearTimeout(responseStartTimer);
+                            responseStartTimer = undefined;
+                        }
                         signal.removeEventListener('abort', abort);
                         await delay(Math.min(failure.retryAfter || 500 * 2 ** attempt, Math.max(1, deadline - Date.now())), signal);
                     }
@@ -720,8 +760,10 @@ async function runCustomModelRequest(res, primary, originalBody, isStream, allMo
                     }
                 }
                 finally {
-                    if (totalTimer)
-                        clearTimeout(totalTimer);
+                    if (responseStartTimer) {
+                        clearTimeout(responseStartTimer);
+                        responseStartTimer = undefined;
+                    }
                     signal.removeEventListener('abort', abort);
                     request?.destroy();
                     accountLease?.release();
@@ -740,7 +782,7 @@ async function runCustomModelRequest(res, primary, originalBody, isStream, allMo
             // One bounded line per failed request: without it a transport reset is indistinguishable from
             // an empty model list, which is what made the earlier outage unattributable from the logs.
             if (!completed)
-                electron_log_1.default.warn(`[Proxy] Upstream failure: ${effectiveModel.displayName || effectiveModel.name} status=${failure.status} attempts=${failedAttempts} reason=${lastReason || failure.message}`);
+                electron_log_1.default.warn(`[Proxy] Upstream failure: ${effectiveModel.displayName || effectiveModel.name} status=${failure.status} attempts=${failedAttempts} retryable=${failure.retryable} elapsedMs=${Date.now() - startedAt} bytes=${requestBytes} parts=${emittedParts} reason=${lastReason || failure.message}`);
             const headers = { 'Content-Type': 'application/json' };
             if (failure.retryAfter > 0)
                 headers['Retry-After'] = String(Math.max(1, Math.ceil(failure.retryAfter / 1000)));

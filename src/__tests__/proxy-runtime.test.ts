@@ -1075,6 +1075,41 @@ describe('real upstream HTTP routing', () => {
     expect(calls).toBe(3);
   });
 
+  it('reports the attempt timer instead of a connection reset when a generation exceeds its timeout', async () => {
+    const upstream = await serve((_req, res) => {
+      // Headers first, then silence: destroying the request now surfaces as ECONNRESET "aborted".
+      res.writeHead(200, { 'Content-Type': 'text/event-stream' });
+      res.write(': keep-alive\n\n');
+    });
+    const url = await proxy([model(upstream, { timeout: 60, idleTimeout: 5_000, maxRetries: 0 })]);
+    const response = await fetch(url);
+    expect(response.status).toBe(504);
+    expect(((await response.json()) as { error: { message: string } }).error.message).toBe(
+      'Upstream produced no output within 1s.',
+    );
+  });
+
+  it('lets a streaming generation outlive the first-output budget', async () => {
+    const upstream = await serve((_req, res) => {
+      res.writeHead(200, { 'Content-Type': 'text/event-stream' });
+      let count = 0;
+      const timer = setInterval(() => {
+        count += 1;
+        sse(res, { choices: [{ delta: { content: `chunk ${count} ` } }] });
+        if (count === 8) {
+          clearInterval(timer);
+          sse(res, '[DONE]');
+          res.end();
+        }
+      }, 40);
+    });
+    // The budget is 120 ms while the stream needs about 320 ms: progress must win over the clock.
+    const url = await proxy([model(upstream, { timeout: 120, maxRetries: 0 })], true);
+    const response = await fetch(url);
+    expect(response.status).toBe(200);
+    expect(await response.text()).toContain('chunk 8');
+  });
+
   it('handles idle timeout and socket error through a single retry owner', async () => {
     let attempts = 0;
     const upstream = await serve((_req, res) => {

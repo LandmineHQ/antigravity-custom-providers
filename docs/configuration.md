@@ -124,8 +124,8 @@ are supported in configuration but do not have a separate editor control.
 | `compactionThresholdPercent` | Optional integer `10`–`90` for the native IDE checkpoint threshold. Requires an explicit, accurate `contextWindow`; blank inherits IDE behavior. See [compaction threshold](#compaction-threshold). |
 | `thinkingBudget` | Nonnegative token budget for supported Google/Anthropic requests. For Anthropic, `0` disables thinking; otherwise use at least `1024` and less than the output limit. |
 | `maxOutputTokens`, `contextWindow` | Positive token limits. If both exist, output must be smaller than context. Limits cannot enlarge the upstream model's capacity. |
-| `timeout` | Per-attempt timeout in milliseconds; default `120000`. |
-| `idleTimeout`, `retryBudgetMs` | JSON/import: idle timeout (default `30000`) and overall retry time budget. Without an override, the latter is at least `120000` or the configured timeout, whichever is larger. |
+| `timeout` | Maximum wait for the first produced part, in milliseconds; default `600000`. Once the model streams content the clock no longer ends the attempt — only `idleTimeout` (or the client) can — so a long compaction or a long answer is not cut off while it is still making progress. A silent provider ends as `Upstream produced no output within Ns.` |
+| `idleTimeout`, `retryBudgetMs` | JSON/import: idle timeout (default `30000`, measured on socket activity) and overall retry time budget. Without an override, the latter equals the configured timeout, or `120000` when that is smaller. |
 | `maxRetries` | Integer `0`–`5`, default `3`. Time budgets can stop attempts earlier. |
 | `circuitBreaker` | `enabled`, `failureThreshold`, `cooldownMs`, `failureWindowMs`; defaults: threshold `5`, cooldown `30000` ms, window `60000` ms. Only transport failures and 5xx responses count toward the pause; a 4xx rejection never pauses the model, and failures further apart than the window start a new count. |
 | `customHeaders` | Object of string header values. Reserved transport headers and line breaks are rejected. |

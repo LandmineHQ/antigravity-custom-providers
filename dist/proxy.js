@@ -1569,7 +1569,9 @@ function handleRequest(req, res) {
                 const reqJson = JSON.parse(bodyStr);
                 const modelName = reqJson.model;
                 const modelId = reqJson.modelId ?? reqJson.model_id;
-                electron_log_1.default.info(`[Proxy] Cloud Code generation request model: ${modelName}, modelId: ${modelId}, url: ${req.url}, bodyKeys: ${Object.keys(reqJson).join(',')}`);
+                // Type and size separate an ordinary chat turn from a compaction/checkpoint hook and show
+                // how much context the provider was asked to absorb before it stalled.
+                electron_log_1.default.info(`[Proxy] Cloud Code generation request model: ${modelName}, modelId: ${modelId}, requestType: ${String(reqJson.requestType ?? reqJson.request_type ?? '')}, bytes: ${Buffer.byteLength(bodyStr)}, url: ${req.url}, bodyKeys: ${Object.keys(reqJson).join(',')}`);
                 {
                     const customModels = loadCustomModels();
                     const actualGeminiBody = { ...(reqJson.request || reqJson) };

@@ -32,6 +32,11 @@ Release history preserved from the project README. Historical entries describe t
 
 - Editing a model record's upstream `id` keeps the record (its `recordId` is the identity that credentials, routing targets and selections reference) but publishes a new readable selector. The previous spelling was only remembered in memory, so a conversation selected before the change resolved through the retired alias until the proxy restarted and then failed. The previous spelling is now written to `provider_legacy_aliases.json`, so an earlier selection keeps resolving to the same record and picks up the new upstream ID across restarts. The file stays bounded (256 spellings) and a corrupt file is left untouched instead of being overwritten.
 
+### Unreleased — Long provider turns keep their attempt budget
+
+- An executor turn routed to a saved provider carries the whole conversation plus tool schemas; the provider keeps the stream open with keep-alive events while it processes the prompt, so no content had been emitted when the 120 s per-attempt budget expired. Destroying the request surfaced as `ECONNRESET: aborted` and was reported as HTTP 502 `Upstream connection failed.` with no retry left, which read like a broken provider.
+- The budget now measures only the wait for the first produced part (default 600 s). Once a part has been forwarded, the clock no longer ends the attempt: a compaction that streams for nine minutes, or any long answer, continues until it finishes, stalls past `idleTimeout`, or the client cancels. A silent provider is reported as `Upstream produced no output within Ns.`; an idle one as `Upstream idle timeout.` (both 504) instead of the reset their own destroy produces.
+
 ### Unreleased — Orchestrator and Executor dropdowns (opt-in)
 
 - A saved model can opt into Antigravity's native **Orchestrator Model** and **Executor Model** dropdowns with `nativeRoles` (`orchestrator`, `executor` or both), set under **Advanced settings** or in JSON. It is off by default (#75, #80).
