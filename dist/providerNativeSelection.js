@@ -55,6 +55,10 @@ class ProviderNativeSelectionError extends Error {
     }
 }
 exports.ProviderNativeSelectionError = ProviderNativeSelectionError;
+/** A stored choice the current configuration can no longer execute; these keep their own message. */
+const selectionUnavailableCodes = new Set([
+    'missing-provider', 'missing-model', 'provider-disabled', 'model-disabled', 'effort-unavailable', 'effort-required',
+]);
 const ROLES = ['chat', 'orchestrator', 'executor'];
 const UUID = '[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}';
 const STABLE = new RegExp(`^(?:models/)?(?:custom|record)-(${UUID})(?:-([a-z]+))?$`, 'i');
@@ -242,6 +246,13 @@ class ProviderNativeSelectionHost {
         catch (error) {
             if (error instanceof ProviderNativeSelectionError)
                 throw error;
+            // A selection whose record was deleted, disabled, or whose effort was removed is a configuration
+            // conflict, not a storage failure: name the cause instead of blaming persistence.
+            if (error instanceof sessionModelSnapshots_1.SessionModelSnapshotError) {
+                const code = selectionUnavailableCodes.has(error.code) ? 'selection-unavailable' : 'storage-failed';
+                if (code === 'selection-unavailable')
+                    throw new ProviderNativeSelectionError(code, error.message);
+            }
             // Codecs and filesystem exceptions may contain private paths or pasted data. Never relay them into a page.
             throw new ProviderNativeSelectionError('storage-failed', 'The native session selection could not be persisted; retry after resolving the session/configuration conflict.');
         }

@@ -7,8 +7,8 @@ import { parseDocument } from 'yaml';
 import type { ProviderRuntime, GenerationProvenance } from './providerRuntime';
 import { resolveProviderNativeVariant, type ProviderNativeCatalog } from './providerNativeCatalog';
 import { isReasoningEffortKey, type ModelTarget, type ProviderConfig, type ReasoningEffort } from './providerConfig';
-import { captureModelSelection, getExecutionSelection, type SessionModelRole, type SessionModelSnapshot,
-  type SessionModelState } from './sessionModelSnapshots';
+import { captureModelSelection, getExecutionSelection, SessionModelSnapshotError, type SessionModelRole,
+  type SessionModelSnapshot, type SessionModelSnapshotErrorCode, type SessionModelState } from './sessionModelSnapshots';
 
 export interface NativeModelSelection { value: string | number; modelId?: string; effort?: string }
 export type NativeSelectionEvent =
@@ -34,6 +34,10 @@ export class ProviderNativeSelectionError extends Error {
   readonly status = 503;
   constructor(readonly code: NativeSelectionErrorCode, message: string) { super(message); this.name = 'ProviderNativeSelectionError'; }
 }
+/** A stored choice the current configuration can no longer execute; these keep their own message. */
+const selectionUnavailableCodes = new Set<SessionModelSnapshotErrorCode>([
+  'missing-provider', 'missing-model', 'provider-disabled', 'model-disabled', 'effort-unavailable', 'effort-required',
+]);
 interface Registry { assignments: Record<string, number>; reserved: number[] }
 interface BoundSelection { selection: NativeModelSelection; aliases: Set<string>; target?: ModelTarget }
 interface PreparedSession { scopeId: string; bindings: Partial<Record<SessionModelRole, BoundSelection>> }
@@ -209,6 +213,12 @@ export class ProviderNativeSelectionHost {
     }
     catch (error) {
       if (error instanceof ProviderNativeSelectionError) throw error;
+      // A selection whose record was deleted, disabled, or whose effort was removed is a configuration
+      // conflict, not a storage failure: name the cause instead of blaming persistence.
+      if (error instanceof SessionModelSnapshotError) {
+        const code = selectionUnavailableCodes.has(error.code) ? 'selection-unavailable' : 'storage-failed';
+        if (code === 'selection-unavailable') throw new ProviderNativeSelectionError(code, error.message);
+      }
       // Codecs and filesystem exceptions may contain private paths or pasted data. Never relay them into a page.
       throw new ProviderNativeSelectionError('storage-failed', 'The native session selection could not be persisted; retry after resolving the session/configuration conflict.');
     }

@@ -45,6 +45,13 @@ function changedConfig() {
   next.providers.fixture.models[0].id = 'latest-upstream'; next.providers.fixture.models[0].maxTokens = 8000;
   return next;
 }
+/** Capture the coded error instead of only its class, so a configuration conflict stays identifiable. */
+function selectionError(action: () => unknown): ProviderNativeSelectionError {
+  let caught: unknown;
+  try { action(); } catch (error) { caught = error; }
+  expect(caught).toBeInstanceOf(ProviderNativeSelectionError);
+  return caught as ProviderNativeSelectionError;
+}
 beforeEach(() => {
   directory = fs.mkdtempSync(path.join(os.tmpdir(), 'native-selection-host-'));
   runtime = new ProviderRuntime(directory, codec); runtime.config.initialize(config());
@@ -198,13 +205,17 @@ describe('native selection host role mirrors', () => {
   it('refuses a prepared selection whose source model or effort was deleted and keeps the stored choice', () => {
     const choice = selected(); host.record(prepared(choice)); const before = saved();
     const next = config(); next.providers.fixture.models.splice(0, 1); save(next);
-    expect(() => host.record(prepared(choice))).toThrow(ProviderNativeSelectionError);
+    const deleted = selectionError(() => host.record(prepared(choice)));
+    expect(deleted.code).toBe('selection-unavailable');
+    expect(deleted.message).toMatch(/deleted/i);
     expect(saved()).toEqual(before);
     expect(() => host.provenance({ cascade_id: 'actual-session' }, [choice.value])).toThrow(/deleted/i);
     const noEffort = config();
     delete (noEffort.providers.fixture.models[0].reasoningEfforts as Record<string, unknown>).high;
     save(noEffort);
-    expect(() => host.record(prepared(choice))).toThrow(ProviderNativeSelectionError);
+    const removedEffort = selectionError(() => host.record(prepared(choice)));
+    expect(removedEffort.code).toBe('selection-unavailable');
+    expect(removedEffort.message).toMatch(/effort/i);
     expect(saved()).toEqual(before);
     expect(() => host.provenance({ cascade_id: 'actual-session' }, [choice.value])).toThrow(/effort/i);
   });
