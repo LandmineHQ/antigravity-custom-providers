@@ -83,7 +83,7 @@ describe('persistent direct session model snapshots', () => {
     expect(fs.readdirSync(directory)).toEqual([]);
   });
 
-  it('persists across instances and messages without automatically recapturing settings', () => {
+  it('persists the stored choice across instances and messages while executions read the current configuration', () => {
     const config = fixture(), original = seed('stable-session', config);
     config.providers.custom.models[0].id = 'upstream-new';
     config.providers.custom.baseURL = 'https://new.test/v2';
@@ -92,9 +92,12 @@ describe('persistent direct session model snapshots', () => {
     const first = getExecutionSelection(restored.selections.chat!, config);
     const second = getExecutionSelection(store().load('stable-session')!.selections.chat!, config);
     expect(first).toEqual(second);
-    expect(first.model.id).toBe('upstream-original');
-    expect(first.provider.baseURL).toBe('https://original.test/v1');
+    expect(first.model.id).toBe('upstream-new');
+    expect(first.provider.baseURL).toBe('https://new.test/v2');
     expect(first.currentProvider.baseURL).toBe('https://new.test/v2');
+    expect(first.snapshot).toEqual(original.selections.chat);
+    expect(first.snapshot).not.toHaveProperty('provider');
+    expect(first.snapshot).not.toHaveProperty('model');
   });
 
   it('links provider and model UUIDs through provider rename and editable upstream IDs', () => {
@@ -104,16 +107,22 @@ describe('persistent direct session model snapshots', () => {
     config.providers.renamed.models[0].id = 'changed-upstream-id';
     const result = getExecutionSelection(state.selections.chat!, config);
     expect(result.currentProviderId).toBe('renamed'); expect(result.providerRecordId).toBe(PROVIDER);
-    expect(result.model.id).toBe('upstream-original');
+    expect(result.model.id).toBe('changed-upstream-id');
+    expect(result.provider.displayName).toBe('Renamed');
     const refreshed = store().update('stable-session', 'chat', config, state.revision);
-    expect(refreshed.selections.chat!.model.id).toBe('changed-upstream-id');
-    expect(refreshed.selections.chat!.provider.displayName).toBe('Renamed');
+    expect(refreshed.selections.chat).toMatchObject({ providerRecordId: PROVIDER, modelRecordId: MODEL, effort: 'high' });
+    expect(refreshed.selections.chat).not.toHaveProperty('provider');
+    expect(getExecutionSelection(refreshed.selections.chat!, config).model.id).toBe('changed-upstream-id');
+    expect(getExecutionSelection(refreshed.selections.chat!, config).provider.displayName).toBe('Renamed');
   });
 
   it('keeps duplicate upstream IDs independently selectable by model UUID', () => {
-    const state = store().select('session', 'chat', target(SECOND), fixture(), null);
-    expect(state.selections.chat).toMatchObject({ modelRecordId: SECOND, model: { name: 'Independent duplicate' } });
+    const config = fixture(), state = store().select('session', 'chat', target(SECOND), config, null);
+    expect(state.selections.chat).toMatchObject({ providerRecordId: PROVIDER, modelRecordId: SECOND });
+    expect(state.selections.chat).not.toHaveProperty('model');
     expect(state.selections.chat!.effort).toBeUndefined();
+    expect(getExecutionSelection(state.selections.chat!, config).model)
+      .toMatchObject({ recordId: SECOND, id: 'upstream-original', name: 'Independent duplicate' });
   });
 
   it('takes defaults independently for new sessions and preserves explicit effort per session', () => {
@@ -125,46 +134,56 @@ describe('persistent direct session model snapshots', () => {
     expect(second.selections.chat!.revision).toMatch(/^[a-f0-9]{64}$/);
   });
 
-  it('refreshes the whole provider and model when effort changes, retaining in-flight copies', () => {
+  it('changes only the stored effort while executions always reflect the current configuration', () => {
     const initial = seed(), config = fixture(), before = copy(initial);
     const running = getExecutionSelection(initial.selections.chat!, config);
     Object.assign(config.providers.custom, { baseURL: 'https://changed.test/v2', timeout: 9000, api: 'openai-responses' });
-    Object.assign(config.providers.custom.models[0], { id: 'new-model', maxTokens: 8000, extra: { temperature: 0.9 } });
+    Object.assign(config.providers.custom.models[0], { id: 'new-model', maxTokens: 8000, contextWindow: 32000,
+      nativeRoles: ['executor'], reasoningEfforts: { high: 'wire-high-changed', max: 'wire-max-changed' },
+      extra: { temperature: 0.9 } });
     const changed = store({ clock: () => new Date('2026-12-03T12:00:00.000Z') })
       .changeEffort('stable-session', 'chat', 'max', config, initial.revision);
     expect(changed.selections.chat).toMatchObject({ effort: 'max', capturedAt: '2026-12-03T12:00:00.000Z',
-      provider: { baseURL: 'https://changed.test/v2', timeout: 9000, api: 'openai-responses' },
-      model: { id: 'new-model', maxTokens: 8000, extra: { temperature: 0.9 } } });
+      providerRecordId: PROVIDER, modelRecordId: MODEL });
+    expect(changed.selections.chat).not.toHaveProperty('provider');
+    expect(changed.selections.chat).not.toHaveProperty('model');
     expect(changed.selections.chat!.revision).not.toBe(initial.selections.chat!.revision);
     expect(initial).toEqual(before); expect(running.model.id).toBe('upstream-original');
+    expect(running.model).toMatchObject({ id: 'upstream-original', nativeRoles: ['orchestrator', 'executor'],
+      reasoningEfforts: { high: 'wire-high', max: 'wire-max' } });
     expect(running.provider.baseURL).toBe('https://original.test/v1'); expect(running.effort).toBe('high');
+    const current = getExecutionSelection(changed.selections.chat!, config);
+    expect(current.effort).toBe('max');
+    expect(current.model).toMatchObject({ id: 'new-model', maxTokens: 8000, contextWindow: 32000, nativeRoles: ['executor'],
+      reasoningEfforts: { high: 'wire-high-changed', max: 'wire-max-changed' }, extra: { temperature: 0.9 } });
+    expect(current.provider).toMatchObject({ baseURL: 'https://changed.test/v2', timeout: 9000, api: 'openai-responses' });
   });
 
-  it('keeps a removed effort in old mirrors but refuses an unavailable recapture atomically', () => {
+  it('refuses a removed effort for execution and recapture without touching the stored selection', () => {
     const initial = store().select('stable-session', 'chat', target(MODEL, 'max'), fixture(), null);
     const config = fixture(); config.providers.custom.models[0].reasoningEfforts = { high: 'changed-wire' };
     const oldFile = fs.readFileSync(diskFile(), 'utf8');
-    expect(getExecutionSelection(initial.selections.chat!, config).effort).toBe('max');
+    expectCode(() => getExecutionSelection(initial.selections.chat!, config), 'effort-unavailable');
     expectCode(() => store().update('stable-session', 'chat', config, initial.revision), 'effort-unavailable');
     expectCode(() => store().changeEffort('stable-session', 'chat', 'max', config, initial.revision), 'effort-unavailable');
     expect(fs.readFileSync(diskFile(), 'utf8')).toBe(oldFile);
     expect(store().load('stable-session')).toEqual(initial);
   });
 
-  it('permits old mirrors after model deletion but requires reselect when refreshing or first capturing', () => {
+  it('reports a deleted model for execution, refresh, and first capture', () => {
     const initial = seed(), config = fixture(); config.providers.custom.models.shift();
-    expect(getExecutionSelection(initial.selections.chat!, config).model.id).toBe('upstream-original');
+    expectCode(() => getExecutionSelection(initial.selections.chat!, config), 'missing-model');
     expectCode(() => store().update('stable-session', 'chat', config, initial.revision), 'missing-model');
     expectCode(() => store().select('new', 'chat', target(), config, null), 'missing-model');
     expect(store().load('stable-session')).toEqual(initial); expect(store().load('new')).toBeNull();
   });
 
-  it('blocks disabled models during new requests and resumes the original mirror after re-enable', () => {
+  it('blocks disabled models during new requests and executes the current model after re-enable', () => {
     const initial = seed(), config = fixture(); config.providers.custom.models[0].enabled = false;
     expectCode(() => getExecutionSelection(initial.selections.chat!, config), 'model-disabled');
     expectCode(() => store().update('stable-session', 'chat', config, initial.revision), 'model-disabled');
     config.providers.custom.models[0].enabled = true; config.providers.custom.models[0].id = 'edited';
-    expect(getExecutionSelection(initial.selections.chat!, config).model.id).toBe('upstream-original');
+    expect(getExecutionSelection(initial.selections.chat!, config).model.id).toBe('edited');
     expect(store().load('stable-session')).toEqual(initial);
   });
 
@@ -186,13 +205,15 @@ describe('persistent direct session model snapshots', () => {
     savedKeys.set(PROVIDER, 'rotated-live-key'); config.providers.custom.apiKeyEnv = 'LATEST_KEY';
     const next = execute(); expect(next.key).toBe('rotated-live-key');
     expect(next.selection.currentProvider.apiKeyEnv).toBe('LATEST_KEY');
-    expect(next.selection.provider.apiKeyEnv).toBe('ORIGINAL_KEY');
+    expect(next.selection.provider.apiKeyEnv).toBe('LATEST_KEY');
+    expect(next.selection.provider.apiKeyEnv).toBe(next.selection.currentProvider.apiKeyEnv);
     const plaintext = codec.decryptString(JSON.parse(fs.readFileSync(diskFile(), 'utf8')).payload);
-    expect(plaintext).not.toMatch(/first-live-key|rotated-live-key|LATEST_KEY/);
+    expect(plaintext).not.toMatch(/first-live-key|rotated-live-key|LATEST_KEY|ORIGINAL_KEY/);
     expect(next.selection.currentProvider).not.toHaveProperty('models');
+    expect(next.selection.provider).not.toHaveProperty('models');
   });
 
-  it('rejects secret material at provider/model/extension/header paths before writing', () => {
+  it('rejects secret material at configuration paths and unknown stored-selection keys before writing', () => {
     const initial = seed(), before = fs.readFileSync(diskFile(), 'utf8');
     for (const inject of [
       (config: ProviderConfig) => { config.providers.custom.apiKey = 'sensitive-api-key'; },
@@ -204,20 +225,32 @@ describe('persistent direct session model snapshots', () => {
       expectCode(() => store().select('stable-session', 'chat', target(), config, initial.revision), 'invalid-config');
       expect(fs.readFileSync(diskFile(), 'utf8')).toBe(before);
     }
-    const bad = copy(initial); bad.selections.chat!.provider.apiKey = 'sensitive-api-key';
-    expectCode(() => store().save(bad, initial.revision), 'invalid-config');
+    const bad = copy(initial);
+    (bad.selections.chat as unknown as Record<string, unknown>).apiKey = 'sensitive-api-key';
+    expectCode(() => store().save(bad, initial.revision), 'invalid-state');
     expect(fs.readFileSync(diskFile(), 'utf8')).toBe(before);
   });
 
-  it('encrypts all JSON including unknown extension data and omits unselected models', () => {
+  it('stores only the selection choice, encrypts it, and ignores legacy provider and model copies', () => {
     const config = fixture(); config.providers.custom.extra = { vendorOpaque: 'opaque-extension-value' };
     config.providers.custom.models[1].privateMarker = 'unselected-model-value';
     const state = seed('stable-session', config), raw = fs.readFileSync(diskFile(), 'utf8');
     expect(raw).not.toMatch(/stable-session|opaque-extension-value|upstream-original|Original provider/);
     const plaintext = codec.decryptString(JSON.parse(raw).payload);
-    expect(plaintext).toContain('opaque-extension-value'); expect(plaintext).not.toContain('unselected-model-value');
-    expect(state.selections.chat!.provider).not.toHaveProperty('models');
+    expect(plaintext).not.toContain('opaque-extension-value'); expect(plaintext).not.toContain('unselected-model-value');
+    expect(Object.keys(state.selections.chat!).sort())
+      .toEqual(['capturedAt', 'effort', 'kind', 'modelRecordId', 'providerRecordId', 'revision']);
     expect(store().load('stable-session')).toEqual(state);
+    // A file written by the previous revision still loads; its provider/model copies no longer decide execution.
+    corruptWith({ ...copy(state), selections: { chat: { ...state.selections.chat,
+      provider: { recordId: PROVIDER, baseURL: 'https://legacy.test/v1', api: 'anthropic-messages' },
+      model: { recordId: MODEL, id: 'legacy-upstream', maxTokens: 1 } } } });
+    const legacy = store().load('stable-session')!;
+    expect(legacy).toEqual(state);
+    const execution = getExecutionSelection(legacy.selections.chat!, config);
+    expect(execution.model.id).toBe('upstream-original');
+    expect(execution.provider.baseURL).toBe('https://original.test/v1');
+    expect(execution.provider).not.toHaveProperty('models');
   });
 
   it('preserves the other two roles across explicit update and native selection clearing', () => {
@@ -230,7 +263,8 @@ describe('persistent direct session model snapshots', () => {
     state = repository.changeEffort('session', 'orchestrator', 'max', config, state.revision);
     expect(state.selections.chat).toEqual(before.selections.chat);
     expect(state.selections.executor).toEqual(before.selections.executor);
-    expect(state.selections.orchestrator!.model.id).toBe('refreshed');
+    expect(state.selections.orchestrator).toMatchObject({ providerRecordId: PROVIDER, modelRecordId: MODEL, effort: 'max' });
+    expect(getExecutionSelection(state.selections.orchestrator!, config).model.id).toBe('refreshed');
     const cleared = repository.clearSelection('session', 'orchestrator', state.revision)!;
     expect(cleared.selections.orchestrator).toBeUndefined();
     expect(cleared.selections.chat).toEqual(before.selections.chat);
@@ -252,11 +286,11 @@ describe('persistent direct session model snapshots', () => {
 
   it('returns independent copies so clients and running requests cannot alter stored or future selections', () => {
     const initial = seed(), original = copy(initial), latest = fixture();
-    initial.selections.chat!.model.id = 'client-mutated';
+    initial.selections.chat!.modelRecordId = 'client-mutated';
     const restored = store().load('stable-session')!;
     const execution = getExecutionSelection(restored.selections.chat!, latest);
     execution.model.id = 'execution-mutated'; execution.provider.baseURL = 'https://mutated.test';
-    execution.currentProvider.apiKeyEnv = 'MUTATED_KEY'; execution.snapshot.model.id = 'snapshot-mutated';
+    execution.currentProvider.apiKeyEnv = 'MUTATED_KEY'; execution.snapshot.modelRecordId = 'snapshot-mutated';
     expect(restored).toEqual(original); expect(store().load('stable-session')).toEqual(original);
     expect(latest).toEqual(fixture());
   });
@@ -276,9 +310,11 @@ describe('persistent direct session model snapshots', () => {
       { ...copy(original), sessionId: 'different-session' },
       { ...copy(original), apiKey: 'do-not-expose-secret' },
       { ...copy(original), selections: { internal: original.selections.chat } },
-      { ...copy(original), selections: { chat: { ...original.selections.chat, providerRecordId: SECOND } } },
+      { ...copy(original), selections: { chat: { ...original.selections.chat, model: 'not-a-record-copy' } } },
     ];
-    const secret = copy(original); secret.selections.chat!.model.headers = { 'x-api-key': 'do-not-expose-secret' }; invalids.push(secret);
+    const secret = copy(original);
+    (secret.selections.chat as unknown as Record<string, unknown>).headers = { 'x-api-key': 'do-not-expose-secret' };
+    invalids.push(secret);
     for (const invalid of invalids) {
       corruptWith(invalid); const before = fs.readFileSync(diskFile(), 'utf8');
       expectCode(() => store().load('stable-session'), 'corrupt-snapshot');

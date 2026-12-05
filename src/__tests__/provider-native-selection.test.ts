@@ -68,31 +68,39 @@ describe('native selection host role mirrors', () => {
     expect(runtime.sessions.load('draft-id')).toBeNull();
     host.record({ kind: 'cascade-started', cascadeId: 'actual-session', requestedCascadeId: 'draft-id', selection: selected() }, 'window');
     host.record(prepared(), 'window');
-    expect(saved()?.selections.chat).toMatchObject({ providerRecordId: PROVIDER, modelRecordId: REASONER, effort: 'high',
-      provider: { baseURL: 'https://original.invalid/v1' }, model: { id: 'original-upstream' } });
+    expect(saved()?.selections.chat).toMatchObject({ providerRecordId: PROVIDER, modelRecordId: REASONER, effort: 'high' });
+    expect(saved()?.selections.chat).not.toHaveProperty('provider');
+    expect(saved()?.selections.chat).not.toHaveProperty('model');
+    expect(runtime.resolve([selected().modelId], { sessionId: 'actual-session', role: 'chat' }))
+      .toMatchObject({ kind: 'custom', source: 'session', model: { apiUrl: 'https://original.invalid/v1', externalModelName: 'original-upstream' } });
     expect(runtime.sessions.load('draft-id')).toBeNull();
     expect(host.provenance({ cascade_id: 'actual-session' }, [selected().modelId])).toEqual({ sessionId: 'actual-session', role: 'chat' });
   });
-  it('keeps an exact UUID/effort mirror unchanged across messages and source edits', () => {
+  it('keeps the exact UUID/effort selection across messages and source edits while resolving current settings', () => {
     host.record(prepared()); const before = saved(); save(changedConfig());
     expect(host.record(prepared()).persisted).toBe(false);
     expect(saved()).toEqual(before);
     const provenance = host.provenance({ cascade_id: 'actual-session' }, [selected().value]);
     const result = runtime.resolve([selected().modelId], provenance);
-    expect(result).toMatchObject({ kind: 'custom', source: 'session', model: { apiUrl: 'https://original.invalid/v1', externalModelName: 'original-upstream' } });
+    expect(result).toMatchObject({ kind: 'custom', source: 'session', model: { apiUrl: 'https://latest.invalid/v2', externalModelName: 'latest-upstream' } });
   });
-  it('recaptures the complete latest provider/model after an explicit same-variant reselection', () => {
+  it('recaptures the same-variant selection from the latest configuration after an explicit reselection', () => {
     host.record(prepared()); const before = saved(); save(changedConfig());
     host.record({ kind: 'model-picked', role: 'chat', conversationId: 'actual-session', selection: selected() });
     host.record(prepared());
     expect(saved()?.revision).not.toBe(before?.revision);
-    expect(saved()?.selections.chat).toMatchObject({ provider: { baseURL: 'https://latest.invalid/v2', api: 'openai-responses', timeout: 9000 },
-      model: { id: 'latest-upstream', maxTokens: 8000 }, effort: 'high' });
+    expect(saved()?.selections.chat).toMatchObject({ providerRecordId: PROVIDER, modelRecordId: REASONER, effort: 'high' });
+    expect(saved()?.selections.chat).not.toHaveProperty('provider');
+    expect(runtime.resolve([selected().modelId], { sessionId: 'actual-session', role: 'chat' }))
+      .toMatchObject({ kind: 'custom', source: 'session', model: { apiUrl: 'https://latest.invalid/v2', externalModelName: 'latest-upstream', timeout: 9000, maxOutputTokens: 8000 } });
   });
-  it('captures all latest settings when effort changes, even without a separate picker event', () => {
+  it('applies a prepared effort change and always executes the latest settings', () => {
     host.record(prepared(selected(REASONER, 'low'))); save(changedConfig());
     host.record(prepared(selected(REASONER, 'high')));
-    expect(saved()?.selections.chat).toMatchObject({ effort: 'high', provider: { baseURL: 'https://latest.invalid/v2' }, model: { maxTokens: 8000 } });
+    expect(saved()?.selections.chat).toMatchObject({ providerRecordId: PROVIDER, modelRecordId: REASONER, effort: 'high' });
+    expect(saved()?.selections.chat).not.toHaveProperty('model');
+    expect(runtime.resolve([selected().modelId], { sessionId: 'actual-session', role: 'chat' }))
+      .toMatchObject({ kind: 'custom', source: 'session', model: { apiUrl: 'https://latest.invalid/v2', maxOutputTokens: 8000 } });
   });
   it('does not clear a mirror until a prepared native selection is acknowledged', () => {
     host.record(prepared()); host.record({ kind: 'model-picked', role: 'chat', conversationId: 'actual-session', selection: official });
@@ -110,7 +118,10 @@ describe('native selection host role mirrors', () => {
     const executor = saved()!.selections.executor; save(changedConfig());
     host.record(orchestrated(selected(REASONER, 'high')));
     expect(saved()?.selections.executor).toEqual(executor);
-    expect(saved()?.selections.orchestrator).toMatchObject({ effort: 'high', model: { id: 'latest-upstream' } });
+    expect(saved()?.selections.orchestrator).toMatchObject({ modelRecordId: REASONER, effort: 'high' });
+    expect(saved()?.selections.orchestrator).not.toHaveProperty('model');
+    expect(runtime.resolve([selected(REASONER, 'high').modelId], { sessionId: 'actual-session', role: 'orchestrator' }))
+      .toMatchObject({ kind: 'custom', source: 'session', model: { externalModelName: 'latest-upstream' } });
     expect(host.provenance({ cascade_id: 'actual-session' }, [selected(REASONER, 'low').modelId])).toBeUndefined();
     expect(host.provenance({ cascade_id: 'actual-session' }, [selected(PLAIN, undefined).modelId])).toEqual({ sessionId: 'actual-session', role: 'executor' });
   });
@@ -143,7 +154,7 @@ describe('native selection host role mirrors', () => {
       .toEqual({ sessionId: 'actual-session', role: 'orchestrator' });
     expect(saved()).toEqual(before);
   });
-  it.each(['endpoint', 'body'] as const)('rejects shared UUID/effort role mirrors captured with a different %s', (difference) => {
+  it.each(['endpoint', 'body'] as const)('treats shared UUID/effort role selections as equivalent after a %s edit', (difference) => {
     const choice = selected(REASONER, 'low'); host.record(orchestrated(choice, choice));
     const next = config();
     if (difference === 'endpoint') next.providers.fixture.baseURL = 'https://different.invalid/v1';
@@ -154,8 +165,13 @@ describe('native selection host role mirrors', () => {
     const before = saved();
     expect(before?.selections.orchestrator?.modelRecordId).toBe(before?.selections.executor?.modelRecordId);
     expect(before?.selections.orchestrator?.effort).toBe(before?.selections.executor?.effort);
-    expect(() => host.provenance({ cascade_id: 'actual-session' }, [choice.modelId])).toThrow(/multiple session roles/);
-    expect(() => new ProviderNativeSelectionHost(runtime).provenance({ cascade_id: 'actual-session' }, [choice.value])).toThrow(/different execution settings/);
+    // No role stores its own endpoint or body any more, so the shared choice is one execution.
+    expect(host.provenance({ cascade_id: 'actual-session' }, [choice.modelId]))
+      .toEqual({ sessionId: 'actual-session', role: 'orchestrator' });
+    expect(new ProviderNativeSelectionHost(runtime).provenance({ cascade_id: 'actual-session' }, [choice.value]))
+      .toEqual({ sessionId: 'actual-session', role: 'orchestrator' });
+    expect(runtime.resolve([choice.modelId], host.provenance({ cascade_id: 'actual-session' }, [choice.modelId])))
+      .toMatchObject({ kind: 'custom', source: 'session' });
     expect(saved()).toEqual(before);
   });
   it('validates a disabled secondary matching role before accepting any canonical execution', () => {
@@ -179,11 +195,18 @@ describe('native selection host role mirrors', () => {
     expect(() => host.record(orchestrated(selected(REASONER, 'high'), exec))).toThrow(ProviderNativeSelectionError);
     expect(saved()).toEqual(before);
   });
-  it('retains an existing exact mirror after the source model or effort is deleted', () => {
+  it('refuses a prepared selection whose source model or effort was deleted and keeps the stored choice', () => {
     const choice = selected(); host.record(prepared(choice)); const before = saved();
     const next = config(); next.providers.fixture.models.splice(0, 1); save(next);
-    host.record(prepared(choice)); expect(saved()).toEqual(before);
-    expect(host.provenance({ cascade_id: 'actual-session' }, [choice.value])).toEqual({ sessionId: 'actual-session', role: 'chat' });
+    expect(() => host.record(prepared(choice))).toThrow(ProviderNativeSelectionError);
+    expect(saved()).toEqual(before);
+    expect(() => host.provenance({ cascade_id: 'actual-session' }, [choice.value])).toThrow(/deleted/i);
+    const noEffort = config();
+    delete (noEffort.providers.fixture.models[0].reasoningEfforts as Record<string, unknown>).high;
+    save(noEffort);
+    expect(() => host.record(prepared(choice))).toThrow(ProviderNativeSelectionError);
+    expect(saved()).toEqual(before);
+    expect(() => host.provenance({ cascade_id: 'actual-session' }, [choice.value])).toThrow(/effort/i);
   });
   it('blocks disabled models and deleted providers without changing the mirror', () => {
     const choice = selected(); host.record(prepared(choice)); const before = saved();
@@ -276,14 +299,18 @@ describe('witnessed side-question preparation', () => {
     save(changedConfig());
     const choice = selected();
     expect(host.record(sideQuestion(choice), 'window')).toMatchObject({ kind: 'prepared', sessionId: 'side-session', persisted: true });
-    expect(runtime.sessions.load('side-session')?.selections.chat).toMatchObject({ provider: { baseURL: 'https://latest.invalid/v2' }, model: { id: 'latest-upstream' } });
+    expect(runtime.sessions.load('side-session')?.selections.chat)
+      .toMatchObject({ providerRecordId: PROVIDER, modelRecordId: REASONER, effort: 'high' });
+    expect(runtime.sessions.load('side-session')?.selections.chat).not.toHaveProperty('model');
+    expect(runtime.resolve([choice.modelId], { sessionId: 'side-session', role: 'chat' }))
+      .toMatchObject({ kind: 'custom', source: 'session', model: { apiUrl: 'https://latest.invalid/v2', externalModelName: 'latest-upstream' } });
     expect(saved()).toEqual(parent);
     expect(host.provenance({ cascade_id: 'side-session', root_cascade_id: 'actual-session' }, [choice.value]))
       .toEqual({ sessionId: 'side-session', role: 'chat' });
     host.record(prepared(selected(REASONER, 'low')), 'window');
     expect(saved()?.selections.chat?.effort).toBe('low');
   });
-  it('keeps the child mirror across repeated messages and host recovery, and recaptures the whole child on effort change', () => {
+  it('keeps the child selection across repeated messages and host recovery, and takes a new effort with current settings', () => {
     const choice = selected(); host.record(sideQuestion(choice));
     const before = runtime.sessions.load('side-session'); save(changedConfig());
     expect(host.record(sideQuestion(choice)).persisted).toBe(false);
@@ -291,7 +318,11 @@ describe('witnessed side-question preparation', () => {
     const recovered = new ProviderNativeSelectionHost(runtime);
     expect(recovered.provenance({ cascade_id: 'side-session' }, [choice.value])).toEqual({ sessionId: 'side-session', role: 'chat' });
     recovered.record(sideQuestion(selected(REASONER, 'low')));
-    expect(runtime.sessions.load('side-session')?.selections.chat).toMatchObject({ effort: 'low', provider: { baseURL: 'https://latest.invalid/v2' }, model: { id: 'latest-upstream' } });
+    expect(runtime.sessions.load('side-session')?.selections.chat)
+      .toMatchObject({ effort: 'low', providerRecordId: PROVIDER, modelRecordId: REASONER });
+    expect(runtime.sessions.load('side-session')?.selections.chat).not.toHaveProperty('provider');
+    expect(runtime.resolve([selected(REASONER, 'low').modelId], { sessionId: 'side-session', role: 'chat' }))
+      .toMatchObject({ kind: 'custom', source: 'session', model: { apiUrl: 'https://latest.invalid/v2', externalModelName: 'latest-upstream' } });
   });
   it('records an explicitly configured native side model without clearing the parent custom mirror', () => {
     host.record(prepared()); const parent = saved();
@@ -332,7 +363,9 @@ describe('session correlation and honest unresolved roles', () => {
     host.record(prepared()); const before = saved(); save(changedConfig());
     host.record({ kind: 'model-picked', role: 'chat', conversationId: 'actual-session', selection: selected() }, 'window-two');
     host.record(prepared(), 'window-one'); expect(saved()).toEqual(before);
-    host.record(prepared(), 'window-two'); expect(saved()?.selections.chat?.model.id).toBe('latest-upstream');
+    host.record(prepared(), 'window-two'); expect(saved()).not.toEqual(before);
+    expect(runtime.resolve([selected().modelId], { sessionId: 'actual-session', role: 'chat' }))
+      .toMatchObject({ kind: 'custom', source: 'session', model: { externalModelName: 'latest-upstream' } });
     const updated = saved();
     host.record({ kind: 'model-picked', role: 'chat', conversationId: 'other-session', selection: selected() }, 'window-two');
     host.record(prepared(), 'window-two'); expect(saved()).toEqual(updated);
@@ -343,7 +376,11 @@ describe('session correlation and honest unresolved roles', () => {
     host.record(prepared()); expect(saved()).toEqual(before);
     host.record({ kind: 'cascade-started', cascadeId: 'new-actual', requestedCascadeId: 'draft' });
     host.record(prepared(selected(), 'new-actual'));
-    expect(runtime.sessions.load('new-actual')?.selections.chat?.model.id).toBe('latest-upstream');
+    expect(runtime.sessions.load('new-actual')?.selections.chat)
+      .toMatchObject({ providerRecordId: PROVIDER, modelRecordId: REASONER });
+    expect(runtime.sessions.load('new-actual')?.selections.chat).not.toHaveProperty('model');
+    expect(runtime.resolve([selected().modelId], { sessionId: 'new-actual', role: 'chat' }))
+      .toMatchObject({ kind: 'custom', source: 'session', model: { externalModelName: 'latest-upstream' } });
     expect(saved()).toEqual(before);
   });
   it('consumes a scoped explicit intent once and never refreshes subsequent messages', () => {

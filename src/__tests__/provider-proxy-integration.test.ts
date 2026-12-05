@@ -93,7 +93,7 @@ afterEach(async () => {
   shared.stopCleanupInterval(); delete process.env.AGY_FIXTURE_KEY; fs.rmSync(directory, { recursive: true, force: true });
 });
 describe('provider runtime/native selection integration', () => {
-  it('keeps old session endpoint/model mirror while resolving latest credentials, and refreshes whole mirror on effort change', () => {
+  it('resolves session executions from the latest endpoint and model with current credentials, and switches effort on demand', () => {
     writeConfig(directory, config('http://127.0.0.1:1/v1')); runtime = new ProviderRuntime(directory, codec);
     const host = new ProviderNativeSelectionHost(runtime);
     const picked = runtime.nativeCatalog().variants.find((item) => item.modelRecordId === MODEL && item.effort === 'high')!;
@@ -106,7 +106,7 @@ describe('provider runtime/native selection integration', () => {
     expect(first.kind).toBe('custom'); expect(second.kind).toBe('custom');
     if (first.kind === 'custom' && second.kind === 'custom') {
       expect(first.source).toBe('session'); expect(second.source).toBe('session');
-      for (const execution of [first, second]) expect(execution.model).toMatchObject({ apiUrl: 'http://127.0.0.1:1/v1', externalModelName: 'fixture-model', apiKey: 'new-secret' });
+      for (const execution of [first, second]) expect(execution.model).toMatchObject({ apiUrl: 'http://127.0.0.1:2/v2', externalModelName: 'latest-model', timeout: 9000, apiKey: 'new-secret' });
     }
     runtime.sessions.changeEffort('s', 'chat', 'max', latest, runtime.sessions.load('s')!.revision);
     const refreshed = runtime.resolve([`custom-${MODEL}-max`], { sessionId: 's', role: 'chat' }); expect(refreshed.kind).toBe('custom');
@@ -185,7 +185,7 @@ describe('provider runtime/native selection integration', () => {
   });
 });
 describe('production proxy to local API mocks', () => {
-  it('uses the acknowledged persisted mirror over HTTP across edits and host recovery, then replaces it on an effort change', async () => {
+  it('executes a persisted session selection over HTTP from the current configuration across edits and host recovery, and switches effort on demand', async () => {
     const answer = (text: string): http.RequestListener => (_req, res) => {
       res.setHeader('content-type', 'application/json');
       res.end(JSON.stringify({ choices: [{ message: { content: text }, finish_reason: 'stop' }] }));
@@ -217,42 +217,42 @@ describe('production proxy to local API mocks', () => {
     writeConfig(directory, edited);
     runtime.credentials.update(PROVIDER, { apiKey: 'latest-http-key' });
     const repeated = await generate(high.catalogId);
-    expect(repeated.status).toBe(200); expect(JSON.stringify(repeated.json)).toContain('original-endpoint');
-    expect(original.requests[1].body).toMatchObject({ model: 'fixture-model', temperature: 0.2, reasoning_effort: 'wire-high' });
-    expect(original.requests[1].req.headers.authorization).toBe('Bearer latest-http-key');
-    expect(latest.requests).toHaveLength(0);
+    expect(repeated.status).toBe(200); expect(JSON.stringify(repeated.json)).toContain('latest-endpoint');
+    expect(latest.requests[0].body).toMatchObject({ model: 'edited-upstream-model', temperature: 0.8, reasoning_effort: 'wire-high' });
+    expect(latest.requests[0].req.headers.authorization).toBe('Bearer latest-http-key');
+    expect(original.requests).toHaveLength(1);
 
     closeProviderRuntimes();
     runtime = providerRuntimeModule.getProviderRuntime(directory, codec);
     const recovered = await generate(high.catalogId);
-    expect(recovered.status).toBe(200); expect(JSON.stringify(recovered.json)).toContain('original-endpoint');
-    expect(original.requests[2].req.headers.authorization).toBe('Bearer latest-http-key');
-    expect(original.requests).toHaveLength(3); expect(latest.requests).toHaveLength(0);
+    expect(recovered.status).toBe(200); expect(JSON.stringify(recovered.json)).toContain('latest-endpoint');
+    expect(latest.requests[1].req.headers.authorization).toBe('Bearer latest-http-key');
+    expect(latest.requests).toHaveLength(2); expect(original.requests).toHaveLength(1);
 
     const max = runtime.nativeCatalog().variants.find((item) => item.modelRecordId === MODEL && item.effort === 'max')!;
     providerNativeSelectionModule.getProviderNativeSelectionHost(runtime).record(prepared(max.catalogId), 'recovered-http-window');
     const changed = await generate(max.catalogId);
     expect(changed.status).toBe(200); expect(JSON.stringify(changed.json)).toContain('latest-endpoint');
-    expect(latest.requests).toHaveLength(1);
-    expect(latest.requests[0].body).toMatchObject({ model: 'edited-upstream-model', temperature: 0.8, reasoning_effort: 'wire-max' });
-    expect(latest.requests[0].req.headers.authorization).toBe('Bearer latest-http-key');
+    expect(latest.requests).toHaveLength(3);
+    expect(latest.requests[2].body).toMatchObject({ model: 'edited-upstream-model', temperature: 0.8, reasoning_effort: 'wire-max' });
+    expect(latest.requests[2].req.headers.authorization).toBe('Bearer latest-http-key');
 
     // A descendant of the tracked session adopts its own selector from the current config
-    // instead of borrowing the ancestor's frozen mirror.
+    // instead of borrowing the ancestor's selection.
     const adoptedChild = await generate(high.catalogId, 'adopted-child', 'http-mirrored-session');
     expect(adoptedChild.status).toBe(200);
     expect(JSON.stringify(adoptedChild.json)).toContain('latest-endpoint');
     expect(runtime.sessions.load('adopted-child')?.selections.chat?.modelRecordId?.toLowerCase())
       .toBe(MODEL.toLowerCase());
-    expect(latest.requests).toHaveLength(2);
+    expect(latest.requests).toHaveLength(4);
     // Without the optional native selection bridge, a descendant with an unrelated ancestor
     // resolves by its own published selector, exactly like a direct API call.
     const stranger = await generate(high.catalogId, 'stranger-child', 'untracked-parent');
     expect(stranger.status).toBe(200);
-    expect(original.requests).toHaveLength(3); expect(latest.requests).toHaveLength(3);
+    expect(original.requests).toHaveLength(1); expect(latest.requests).toHaveLength(5);
   });
 
-  it('routes an acknowledged side question with its own mirror while keeping the parent unchanged', async () => {
+  it('routes an acknowledged side question without changing the parent selection, executing both against the current endpoint', async () => {
     const answer = (text: string): http.RequestListener => (_req, res) => {
       res.setHeader('content-type', 'application/json');
       res.end(JSON.stringify({ choices: [{ message: { content: text }, finish_reason: 'stop' }] }));
@@ -280,8 +280,9 @@ describe('production proxy to local API mocks', () => {
     expect(side.status).toBe(200); expect(JSON.stringify(side.json)).toContain('side-answer');
     expect(sideUpstream.requests[0].body.model).toBe('side-specific-upstream');
     const parentResult = await generate('parent-session');
-    expect(parentResult.status).toBe(200); expect(JSON.stringify(parentResult.json)).toContain('parent-answer');
-    expect(parentUpstream.requests[0].body.model).toBe('fixture-model');
+    expect(parentResult.status).toBe(200); expect(JSON.stringify(parentResult.json)).toContain('side-answer');
+    expect(sideUpstream.requests[1].body.model).toBe('side-specific-upstream');
+    expect(parentUpstream.requests).toHaveLength(0);
     // An inherited side question of a tracked session binds its own entry instead of staying unresolved.
     host.record({ kind: 'side-question-prepared', cascadeId: 'unresolved-side-session', inherited: true });
     const inheritedSide = await generate('unresolved-side-session');
@@ -289,7 +290,7 @@ describe('production proxy to local API mocks', () => {
     expect(JSON.stringify(inheritedSide.json)).toContain('side-answer');
     expect(runtime.sessions.load('unresolved-side-session')?.selections.chat?.modelRecordId?.toLowerCase())
       .toBe(MODEL.toLowerCase());
-    expect(parentUpstream.requests).toHaveLength(1); expect(sideUpstream.requests).toHaveLength(2);
+    expect(parentUpstream.requests).toHaveLength(0); expect(sideUpstream.requests).toHaveLength(3);
     expect(runtime.sessions.load('parent-session')).toEqual(parent);
   });
 

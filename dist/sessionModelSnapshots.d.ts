@@ -11,16 +11,19 @@ export interface SessionSnapshotProvider {
     enabled?: boolean;
     [key: string]: unknown;
 }
+/**
+ * What a session remembers: which saved record it chose and at what effort. Endpoint, protocol,
+ * upstream model ID, parameters and capabilities are read from the current configuration on every
+ * request, so editing a provider or model reaches a running session instead of an old copy.
+ */
 export interface SessionModelSnapshot {
     kind: 'model';
     providerRecordId: string;
     modelRecordId: string;
     effort?: ReasoningEffort;
     capturedAt: string;
-    /** Hash of the validated source configuration, never a caller-supplied revision. */
+    /** Hash of the validated source configuration at capture time; diagnostic only. */
     revision: string;
-    provider: SessionSnapshotProvider;
-    model: ProviderModel;
 }
 export interface SessionModelState {
     schemaVersion: 1;
@@ -40,6 +43,7 @@ export interface SessionExecutionSelection {
     snapshot: SessionModelSnapshot;
     providerRecordId: string;
     modelRecordId: string;
+    /** Current provider record without its model list; endpoint and protocol are never mirrored. */
     provider: SessionSnapshotProvider;
     model: ProviderModel;
     effort?: ReasoningEffort;
@@ -60,7 +64,7 @@ export declare class SessionSnapshotRevisionConflict extends Error {
 export declare function captureModelSelection(latestConfig: ProviderConfig, target: ModelTarget, options?: {
     clock?: () => Date;
 }): SessionModelSnapshot;
-/** No config refresh here: deletion/disable gates are current; execution settings and effort remain mirrored. */
+/** The session keeps its choice; every execution field comes from the current configuration. */
 export declare function getExecutionSelection(snapshot: SessionModelSnapshot, latestConfig: ProviderConfig): SessionExecutionSelection;
 /** All directories and encryption are explicit. Construction performs no I/O and reads no user configuration. */
 export declare class SessionModelSnapshots {

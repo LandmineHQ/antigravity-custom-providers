@@ -143,12 +143,13 @@ describe('direct session provenance and exact model/effort reuse', () => {
     expect(reopened.resolve([], {})).toEqual({ kind: 'origin', source: 'unclassified' });
   });
 
-  it('reuses only an exact provider/model/effort mirror, and uses fresh settings for a different effort', () => {
+  it('reuses a session selection only for its exact provider/model/effort and always reads current settings', () => {
     const instance = runtime(); instance.selectSession('session', 'chat', target(), null);
     const config = fixture(); config.providers.custom.baseURL = 'https://latest.invalid/v2';
     config.providers.custom.models[0].id = 'upstream-latest'; config.providers.custom.models[0].maxTokens = 8000; save(config);
     const same = custom(instance.resolve([`custom-${MODEL}-high`], { sessionId: 'session' }));
-    expect(same.source).toBe('session'); expect(same.model.externalModelName).toBe('upstream-original');
+    expect(same.source).toBe('session'); expect(same.model.externalModelName).toBe('upstream-latest');
+    expect(same.model.apiUrl).toBe('https://latest.invalid/v2'); expect(same.model.maxOutputTokens).toBe(8000);
     const changed = custom(instance.resolve([`custom-${MODEL}-max`], { sessionId: 'session' }));
     expect(changed.source).toBe('selector'); expect(changed.model.reasoningEffortWire).toBe('wire-max');
     expect(changed.model.externalModelName).toBe('upstream-latest'); expect(changed.model.apiUrl).toBe('https://latest.invalid/v2');
@@ -197,17 +198,17 @@ describe('direct session provenance and exact model/effort reuse', () => {
     expect(inFlight).toMatchObject({ apiFormat: 'openai', externalModelName: 'upstream-original', reasoningEffortWire: 'wire-high' });
   });
 
-  it('keeps deleted model and effort mirrors, but only when the direct selector matches the exact mirrored choice', () => {
+  it('reports a deleted model and a removed effort instead of reusing a stored choice', () => {
     const instance = runtime(), old = variant(instance.nativeCatalog());
     instance.selectSession('session', 'chat', target(), null);
     const config = fixture(); config.providers.custom.models.shift(); save(config);
     for (const selector of [old.catalogId, old.identityName, old.placeholderId, old.placeholderValue]) {
-      expect(custom(instance.resolve([selector], { sessionId: 'session' })).model.externalModelName).toBe('upstream-original');
+      error(() => instance.resolve([selector], { sessionId: 'session' }), /model|reselect/i);
       error(() => instance.resolve([selector]), /model|reselect/i);
     }
     error(() => instance.resolve([`custom-${MODEL}-max`], { sessionId: 'session' }), /model|reselect/i);
     const restored = fixture(); delete (restored.providers.custom.models[0].reasoningEfforts as Record<string, unknown>).high; save(restored);
-    expect(custom(instance.resolve([old.catalogId], { sessionId: 'session' })).model.reasoningEffortWire).toBe('wire-high');
+    error(() => instance.resolve([old.catalogId], { sessionId: 'session' }), /effort/i);
     error(() => instance.resolve([old.catalogId]), /effort/i);
   });
 
@@ -346,14 +347,14 @@ describe('strict legacy aliases and retired native selectors', () => {
     error(() => instance.resolve(['old-name']), /model/i);
   });
 
-  it('does not substitute an older different-effort mirror for an alias and retains only an exact deleted alias mirror', () => {
+  it('does not substitute an older different-effort mirror for an alias and reports the deleted model', () => {
     const instance = runtime(); instance.selectSession('session', 'chat', target(), null);
     aliases({ schemaVersion: 1, aliases: { old: target(MODEL, 'max') } });
     expect(custom(instance.resolve(['old'], { sessionId: 'session' })).model.reasoningEffortWire).toBe('wire-max');
     const config = fixture(); config.providers.custom.models.shift(); save(config);
     error(() => instance.resolve(['old'], { sessionId: 'session' }), /model/i);
     aliases({ schemaVersion: 1, aliases: { old: target() } });
-    expect(custom(instance.resolve(['old'], { sessionId: 'session' })).model.reasoningEffortWire).toBe('wire-high');
+    error(() => instance.resolve(['old'], { sessionId: 'session' }), /model/i);
     error(() => instance.resolve(['old']), /model/i);
   });
 
@@ -460,7 +461,7 @@ describe('runtime failure boundaries and persistence', () => {
     error(() => unopened.resolve(['gemini']), /configuration/i);
   });
 
-  it('uses only current authentication environment references for an older mirrored execution', () => {
+  it('uses only current authentication references and endpoint for an existing selection', () => {
     const config = fixture(); config.providers.custom.apiKeyEnv = 'PROVIDER_RUNTIME_TEST_OLD';
     vi.stubEnv('PROVIDER_RUNTIME_TEST_OLD', 'old-env-key'); vi.stubEnv('PROVIDER_RUNTIME_TEST_LATEST', 'new-env-key');
     const instance = runtime(config); instance.selectSession('session', 'chat', target(), null);
@@ -468,7 +469,7 @@ describe('runtime failure boundaries and persistence', () => {
     config.providers.custom.apiKeyEnv = 'PROVIDER_RUNTIME_TEST_LATEST';
     config.providers.custom.baseURL = 'https://updated.invalid/v9'; save(config);
     const mirrored = custom(instance.resolve([], { sessionId: 'session' })).model;
-    expect(mirrored.apiKey).toBe('new-env-key'); expect(mirrored.apiUrl).toBe('https://original.invalid/v1');
+    expect(mirrored.apiKey).toBe('new-env-key'); expect(mirrored.apiUrl).toBe('https://updated.invalid/v9');
     instance.credentials.update(PROVIDER, { apiKey: 'saved-override', headers: { 'X-Current': 'new' } });
     expect(custom(instance.resolve([], { sessionId: 'session' })).model.apiKey).toBe('saved-override');
     instance.credentials.delete(PROVIDER);

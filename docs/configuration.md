@@ -216,8 +216,10 @@ Editing `id` therefore publishes a new selector and keeps the record intact. The
 previous spelling is written to `provider_legacy_aliases.json`, so a selection made
 before the change — including one stored in an older conversation — still resolves
 to the same record and uses the new upstream ID, after a restart as well. A session
-that already holds an encrypted configuration mirror keeps its frozen snapshot;
-reselect the model, or change its effort, to refresh that mirror.
+keeps only its choice (provider record, model record, effort); endpoint, protocol,
+upstream ID, parameters and capabilities are read from the current configuration on
+every request, so this edit also reaches a conversation that is already running.
+Editing the provider's `baseURL` or API format behaves the same way.
 
 ## Child-cascade native requests
 

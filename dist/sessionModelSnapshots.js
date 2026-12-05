@@ -119,35 +119,24 @@ function captureModelSelection(latestConfig, target, options = {}) {
         kind: 'model', providerRecordId: resolved.provider.recordId, modelRecordId: resolved.model.recordId,
         ...(resolved.effort === undefined ? {} : { effort: resolved.effort }),
         capturedAt: timestamp(options.clock || (() => new Date())), revision: hash(JSON.stringify(config)),
-        provider: withoutModels(resolved.provider), model: resolved.model,
     };
 }
+/** Keys written by the previous revision, which stored a full provider and model copy per selection. */
+const LEGACY_SNAPSHOT_KEYS = ['provider', 'model'];
 function validatedSnapshot(value) {
-    const keys = ['kind', 'providerRecordId', 'modelRecordId', 'effort', 'capturedAt', 'revision', 'provider', 'model'];
+    const keys = ['kind', 'providerRecordId', 'modelRecordId', 'effort', 'capturedAt', 'revision', ...LEGACY_SNAPSHOT_KEYS];
     if (!isObject(value) || Object.keys(value).some((key) => !keys.includes(key)) || value.kind !== 'model'
         || typeof value.providerRecordId !== 'string' || typeof value.modelRecordId !== 'string'
         || typeof value.capturedAt !== 'string' || !/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z$/.test(value.capturedAt)
         || !Number.isFinite(Date.parse(value.capturedAt))
         || typeof value.revision !== 'string' || !/^[a-f0-9]{64}$/.test(value.revision)
-        || !isObject(value.provider) || own(value.provider, 'models') || !isObject(value.model))
+        || LEGACY_SNAPSHOT_KEYS.some((key) => own(value, key) && !isObject(value[key])))
         fail('invalid-state', 'The stored selection has an invalid structure.');
-    const config = validatedConfig({
-        schemaVersion: 1, providers: { snapshot: { ...value.provider, models: [value.model] } },
-        routing: { defaultTarget: 'origin', rules: [] },
-    });
-    const provider = config.providers.snapshot, model = provider.models[0];
-    if (!sameId(value.providerRecordId, provider.recordId) || !sameId(value.modelRecordId, model.recordId))
-        fail('invalid-state', 'Selection identities do not match the mirrored records.');
-    const resolved = (0, providerConfig_1.resolveModelTarget)(config, {
-        kind: 'model', providerRecordId: provider.recordId, modelRecordId: model.recordId,
-        ...(value.effort === undefined ? {} : { effort: value.effort }),
-    });
-    if (resolved.ok === false)
-        fail('invalid-state', 'The mirrored model or reasoning effort is invalid.');
+    // The copies an older build wrote are ignored: the current configuration decides every execution field.
     return {
-        kind: 'model', providerRecordId: provider.recordId, modelRecordId: model.recordId,
-        ...(resolved.effort === undefined ? {} : { effort: resolved.effort }),
-        capturedAt: value.capturedAt, revision: value.revision, provider: withoutModels(provider), model,
+        kind: 'model', providerRecordId: value.providerRecordId, modelRecordId: value.modelRecordId,
+        ...(value.effort === undefined ? {} : { effort: value.effort }),
+        capturedAt: value.capturedAt, revision: value.revision,
     };
 }
 function validatedState(value) {
@@ -163,7 +152,7 @@ function validatedState(value) {
     }
     return { schemaVersion: 1, sessionId: value.sessionId, revision: value.revision, selections };
 }
-/** No config refresh here: deletion/disable gates are current; execution settings and effort remain mirrored. */
+/** The session keeps its choice; every execution field comes from the current configuration. */
 function getExecutionSelection(snapshot, latestConfig) {
     const saved = validatedSnapshot(snapshot), config = validatedConfig(latestConfig);
     const found = (0, providerConfig_1.findProviderByRecordId)(config, saved.providerRecordId);
@@ -171,13 +160,17 @@ function getExecutionSelection(snapshot, latestConfig) {
         fail('missing-provider', 'The selected provider was deleted; select a provider and model again.');
     if (found.provider.enabled === false)
         fail('provider-disabled', 'The selected provider is disabled; re-enable it or reselect.');
-    const currentModel = found.provider.models.find((item) => sameId(item.recordId, saved.modelRecordId));
-    if (currentModel?.enabled === false)
+    const model = found.provider.models.find((item) => sameId(item.recordId, saved.modelRecordId));
+    if (!model)
+        fail('missing-model', 'The selected model was deleted; select a model again.');
+    if (model.enabled === false)
         fail('model-disabled', 'The selected model is disabled; re-enable it or reselect.');
-    // Deleting just the model or an effort deliberately does not invalidate a captured direct selection.
+    if (saved.effort !== undefined
+        && !(model.reasoningEfforts && Object.prototype.hasOwnProperty.call(model.reasoningEfforts, saved.effort)))
+        fail('effort-unavailable', 'The selected reasoning effort is no longer configured; reselect the model and effort.');
     return clone({
         snapshot: saved, providerRecordId: saved.providerRecordId, modelRecordId: saved.modelRecordId,
-        provider: saved.provider, model: saved.model,
+        provider: withoutModels(found.provider), model,
         ...(saved.effort === undefined ? {} : { effort: saved.effort }),
         currentProvider: withoutModels(found.provider), currentProviderId: found.providerId,
     });

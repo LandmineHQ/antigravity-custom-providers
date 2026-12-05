@@ -52,7 +52,7 @@ Legacy `custom_models.json` has not disappeared. It remains the storage for the 
 | Provider and model management | Provider list, per-card draft/save/cancel, duplicate detection, enable/disable, model discovery and a readable native catalog ID. |
 | Request translation | OpenAI Chat Completions, OpenAI Responses, Anthropic Messages and Google Generative AI, including streaming, tool calls, reasoning, usage and images where the upstream supports them. |
 | Stable identities | UUID-backed records, readable catalog IDs, persistent native placeholder assignments and explicit role publication that survive renames and restarts. |
-| Session behavior | A session mirror can fix the endpoint, protocol, upstream ID, parameters and capabilities for a root cascade; credentials are read fresh for each request. The local pick witness is no longer wired in production, so the request's published selector remains the source of truth. |
+| Session behavior | A session records only its choice: provider record, model record and reasoning effort. Endpoint, protocol, upstream ID, parameters, capabilities and credentials are read from the current configuration on every request, so an edit reaches a running conversation. The local pick witness is no longer wired in production, so the request's published selector remains the source of truth. |
 | Migration and exchange | Preview-and-confirm migration from legacy JSON, YAML import/export for the whole configuration or one provider, UUID merge with an explicit replace option, and no saved secrets in exports. |
 | IDE support | A reversible settings adapter, an owned loopback proxy and a browser manager; a separate text-only MCP delegation bridge is available where the IDE exposes MCP tools. |
 
@@ -194,7 +194,7 @@ Saving a provider notifies open settings windows, but it does not prove that the
 | `custom_models.json` | Legacy models used by the IDE adapter, the legacy browser manager and the migration source. It is not rewritten by ordinary YAML saves. |
 | `custom_model_identities.json`, `provider_legacy_aliases.json` | Native identity assignments and retired selector spellings. A selector stops being published when a model's ID, effort set or enabled state changes; the previous spelling is recorded here so an earlier selection keeps resolving to the same record after a restart. Keep them with the model configuration when you move or back up a data directory. |
 | `.model-credentials-key` | Local AES-256-GCM key used when OS-backed storage is unavailable. Anyone who can read it can decrypt the local credentials. |
-| `session_models/` | Encrypted per-session configuration mirrors. Credentials are not frozen into them. |
+| `session_models/` | Encrypted per-session model choices (provider record, model record, effort). Endpoint, parameters, capabilities and credentials are read from the live configuration instead of being copied here. |
 
 Use **Export** to share provider settings. Exported YAML contains no saved API key or private header; the receiving machine must enter its own credentials. Importing with UUIDs merges records and retains providers not present in the file; the replace mode lists what will be deleted. A credential that was encrypted by Electron's OS storage may not be decryptable by the plain Node IDE service, so re-enter it in that manager or use a separate data directory.
 
