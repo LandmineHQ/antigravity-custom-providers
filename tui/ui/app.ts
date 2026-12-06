@@ -7,11 +7,19 @@ import {
   paint,
   STYLE,
   TERM,
+  truncateAnsi,
   truncatePlain,
   wrapText,
 } from './ansi';
 import { TerminalInputParser, type InputEvent } from './input';
-import { hitTest, ScreenCanvas, ScreenFlusher, type ButtonSpec, type ScreenFrame } from './screen';
+import {
+  hitTest,
+  ScreenCanvas,
+  ScreenFlusher,
+  shouldUseAsciiBorders,
+  type ButtonSpec,
+  type ScreenFrame,
+} from './screen';
 import {
   discoverInstallations,
   formatBinaryModeLabel,
@@ -76,6 +84,7 @@ export interface TuiAppOptions {
   home?: string;
   cwd?: string;
   payloadOverrides?: { archive?: EmbeddedPayloadArchive; distDir?: string; yamlRoot?: string };
+  asciiBorders?: boolean;
   onExit?: () => void;
 }
 
@@ -94,6 +103,7 @@ export class AntigravityTuiApp {
   private readonly cwd: string;
   private readonly stateHome?: string;
   private readonly payloadOverrides?: TuiAppOptions['payloadOverrides'];
+  private readonly asciiBorders: boolean;
   private readonly onExitCallback?: () => void;
 
   // Navigation & focus
@@ -102,6 +112,7 @@ export class AntigravityTuiApp {
   private focusOrder: FocusTarget[] = [];
   private lastFrame: ScreenFrame | null = null;
   private scrollOffset = 0;
+  private pendingFullClear = false;
 
   // Toast / status message
   toast: { level: 'info' | 'ok' | 'warn' | 'error'; message: string } | null = null;
@@ -162,6 +173,7 @@ export class AntigravityTuiApp {
     this.cwd = options.cwd ?? process.cwd();
     this.stateHome = options.stateHome;
     this.payloadOverrides = options.payloadOverrides;
+    this.asciiBorders = options.asciiBorders ?? shouldUseAsciiBorders(this.platform, this.env);
     this.onExitCallback = options.onExit;
 
     this.dataDirectory = options.initialDataDir
@@ -301,6 +313,7 @@ export class AntigravityTuiApp {
     this.activeTab = tab;
     this.scrollOffset = 0;
     this.focusedId = null;
+    this.pendingFullClear = true;
     if (tab === 'install' && this.selectedInstallation && !this.processCheck) {
       void this.triggerProcessCheck();
     }
@@ -339,7 +352,7 @@ export class AntigravityTuiApp {
       this.preflightSummary = summary;
       this.installStep = 'preflight';
       this.focusedId = 'btn:confirm-install';
-      this.setToast('ok', '安全预检全部通过！可点击“确认并开始安装”继续。');
+      this.setToast('ok', '安全预检全部通过！可点击「确认并开始安装」继续。');
     } catch (error) {
       this.installError = (error as Error).message;
       this.setToast('error', `预检未通过：${this.installError}`);
@@ -532,7 +545,7 @@ export class AntigravityTuiApp {
       this.yamlImportPreview = handle.preview;
       this.dataActionResult = null;
       this.focusedId = 'btn:confirm-yaml-import';
-      this.setToast('ok', '导入预览已生成，请确认变更后点击“确认写入配置”。');
+      this.setToast('ok', '导入预览已生成，请确认变更后点击「确认写入配置」。');
     } catch (error) {
       this.yamlImportPreviewHandle = null;
       this.yamlImportPreview = null;
@@ -783,6 +796,11 @@ export class AntigravityTuiApp {
       this.requestExit();
       return;
     }
+    if (event.name === 'ctrl-l') {
+      this.pendingFullClear = true;
+      this.notifyRender();
+      return;
+    }
 
     // Editing inside a focused text input
     if (activeFocus?.kind === 'input' && activeFocus.inputKey) {
@@ -896,20 +914,30 @@ export class AntigravityTuiApp {
 
   /** Render the complete TUI frame for `(width, height)` and return hit regions. */
   render(width: number, height: number): ScreenFrame {
-    const canvas = new ScreenCanvas(width, height);
+    const fullClear = this.pendingFullClear;
+    this.pendingFullClear = false;
+    const canvas = new ScreenCanvas(width, height, { asciiBorders: this.asciiBorders });
     this.focusOrder = [];
-    const innerWidth = Math.max(20, canvas.width - 4);
+    const innerWidth = Math.max(10, canvas.width - 4);
     const meta = getEmbeddedPayloadMeta();
 
     // Row 1: Top Header
     const osLabel =
       this.platform === 'win32' ? 'Windows' : this.platform === 'darwin' ? 'macOS' : 'Linux';
-    const badge = `[${osLabel}/${process.arch} · ${meta.embedded ? '内置补丁' : '开发模式'}]`;
-    const title = ` Antigravity 自定义模型 · 跨平台安装与数据工具 v${meta.addonVersion}`;
-    const gap = Math.max(1, canvas.width - displayWidth(title) - displayWidth(badge) - 1);
+    const badge = `[${osLabel}/${process.arch} | ${meta.embedded ? '内置补丁' : '开发模式'}]`;
+    const fullTitle = ` Antigravity 自定义模型 | 跨平台安装与数据工具 v${meta.addonVersion}`;
+    const badgeW = displayWidth(badge);
+    let headerText: string;
+    if (canvas.width >= badgeW + 14) {
+      const title = truncatePlain(fullTitle, canvas.width - badgeW - 2);
+      const gap = Math.max(1, canvas.width - displayWidth(title) - badgeW - 1);
+      headerText = title + ' '.repeat(gap) + badge + ' ';
+    } else {
+      headerText = truncatePlain(fullTitle, canvas.width);
+    }
     canvas.setRow(
       1,
-      paint(title + ' '.repeat(gap) + badge + ' ', STYLE.bold, STYLE.fg.brightWhite, STYLE.bg.darkBlue),
+      paint(padRight(headerText, canvas.width), STYLE.bold, STYLE.fg.brightWhite, STYLE.bg.darkBlue),
     );
 
     // Row 2: Clickable 5-Tab Bar
@@ -919,6 +947,7 @@ export class AntigravityTuiApp {
       const isCurrent = this.activeTab === tab.id;
       const text = ` ${tab.label} `;
       const w = displayWidth(text);
+      if (tabCol + w - 1 > canvas.width) break;
       const styled = isCurrent
         ? paint(text, STYLE.bold, STYLE.fg.black, STYLE.bg.cyan)
         : paint(text, STYLE.fg.white, STYLE.bg.slate);
@@ -937,13 +966,13 @@ export class AntigravityTuiApp {
 
     // Row 3: Active target status strip
     const targetSummary = this.selectedInstallation
-      ? `当前目录: ${truncatePlain(this.selectedInstallation.rootPath, Math.max(20, canvas.width - 46))}  (v${this.selectedInstallation.version || '?'}) · ${formatPatchStateLabel(this.selectedInstallation.patchState)}`
+      ? `当前目录: ${truncatePlain(this.selectedInstallation.rootPath, Math.max(12, canvas.width - 48))}  (v${this.selectedInstallation.version || '?'}) | ${formatPatchStateLabel(this.selectedInstallation.patchState)}`
       : '当前目录: 尚未选定 Antigravity 安装目录（请在 [1 目录检测] 中识别或手动输入）';
     canvas.setRow(
       3,
       ' ' +
         paint(
-          truncatePlain(targetSummary, canvas.width - 2),
+          truncatePlain(targetSummary, Math.max(1, canvas.width - 2)),
           this.selectedInstallation ? STYLE.fg.brightGreen : STYLE.fg.brightYellow,
         ),
     );
@@ -974,43 +1003,68 @@ export class AntigravityTuiApp {
     if (this.toast) {
       const icon =
         this.toast.level === 'ok'
-          ? paint('✓ ', STYLE.bold, STYLE.fg.brightGreen)
+          ? paint('[OK] ', STYLE.bold, STYLE.fg.brightGreen)
           : this.toast.level === 'error'
-            ? paint('✗ ', STYLE.bold, STYLE.fg.brightRed)
+            ? paint('[X] ', STYLE.bold, STYLE.fg.brightRed)
             : this.toast.level === 'warn'
-              ? paint('! ', STYLE.bold, STYLE.fg.brightYellow)
-              : paint('ℹ ', STYLE.bold, STYLE.fg.brightCyan);
+              ? paint('[!] ', STYLE.bold, STYLE.fg.brightYellow)
+              : paint('[i] ', STYLE.bold, STYLE.fg.brightCyan);
+      const iconW = displayWidth(icon);
       canvas.setRow(
         toastRow,
-        ' ' + icon + truncatePlain(this.toast.message, canvas.width - 4),
+        ' ' + icon + truncatePlain(this.toast.message, Math.max(1, canvas.width - iconW - 2)),
       );
     } else {
-      canvas.setRow(toastRow, paint(' 提示：所有按钮、选项卡与勾选框均支持鼠标直接点击，也支持方向键/Tab/Enter 操作。', STYLE.fg.gray));
+      canvas.setRow(
+        toastRow,
+        paint(
+          truncatePlain(
+            ' 提示：所有按钮、选项卡与勾选框均支持鼠标直接点击，也支持方向键/Tab/Enter 操作。',
+            Math.max(1, canvas.width - 1),
+          ),
+          STYLE.fg.gray,
+        ),
+      );
     }
 
-    // Row height: Footer Help + Clickable Exit button
+    // Row height: Footer Help + Clickable Exit button (keep strictly <= width - 1 to avoid bottom-right wrap)
+    const footerWidth = Math.max(10, canvas.width - 1);
     const exitRaw = '[ Q 退出 ]';
     const exitW = displayWidth(exitRaw);
-    const helpText = ' 鼠标点击即可操作 · 1-5 切换页面 · Tab/↑↓ 移动焦点 · Enter 确认 · Esc 返回';
-    const helpShown = truncatePlain(helpText, Math.max(10, canvas.width - exitW - 3));
-    const padLen = Math.max(1, canvas.width - displayWidth(helpShown) - exitW - 1);
-    const exitCol = displayWidth(helpShown) + padLen + 1;
-    canvas.addHit({
-      id: 'btn:footer-exit',
-      x1: exitCol,
-      y1: canvas.height,
-      x2: exitCol + exitW - 1,
-      y2: canvas.height,
-      onClick: () => this.requestExit(),
-    });
-    canvas.setRow(
-      canvas.height,
-      paint(helpShown + ' '.repeat(padLen), STYLE.fg.gray, STYLE.bg.deep) +
-        paint(exitRaw, STYLE.bold, STYLE.fg.brightWhite, STYLE.bg.red) +
-        paint(' ', STYLE.bg.deep),
-    );
+    const helpText = ' 鼠标点击即可操作 | 1-5 切换页面 | Tab/方向键 移动焦点 | Enter 确认 | Esc 返回';
+    if (footerWidth <= exitW + 2) {
+      canvas.addHit({
+        id: 'btn:footer-exit',
+        x1: 1,
+        y1: canvas.height,
+        x2: Math.min(footerWidth, exitW),
+        y2: canvas.height,
+        onClick: () => this.requestExit(),
+      });
+      canvas.setRow(
+        canvas.height,
+        paint(truncatePlain(exitRaw, footerWidth), STYLE.bold, STYLE.fg.brightWhite, STYLE.bg.red),
+      );
+    } else {
+      const helpShown = truncatePlain(helpText, Math.max(1, footerWidth - exitW - 1));
+      const padLen = Math.max(1, footerWidth - displayWidth(helpShown) - exitW);
+      const exitCol = displayWidth(helpShown) + padLen + 1;
+      canvas.addHit({
+        id: 'btn:footer-exit',
+        x1: exitCol,
+        y1: canvas.height,
+        x2: exitCol + exitW - 1,
+        y2: canvas.height,
+        onClick: () => this.requestExit(),
+      });
+      canvas.setRow(
+        canvas.height,
+        paint(helpShown + ' '.repeat(padLen), STYLE.fg.gray, STYLE.bg.deep) +
+          paint(exitRaw, STYLE.bold, STYLE.fg.brightWhite, STYLE.bg.red),
+      );
+    }
 
-    const frame = canvas.build();
+    const frame = canvas.build({ fullClear });
     this.lastFrame = frame;
     return frame;
   }
@@ -1023,7 +1077,7 @@ export class AntigravityTuiApp {
     const listStartRow = row + 1;
     if (this.installations.length === 0) {
       listLines.push(paint('未在默认安装位置检测到 Antigravity 独立桌面版。', STYLE.fg.brightYellow));
-      listLines.push(paint('请参照下方“目录结构说明”，手动输入或拖入 Antigravity 目录路径。', STYLE.fg.gray));
+      listLines.push(paint('请参照下方「目录结构说明」，手动输入或拖入 Antigravity 目录路径。', STYLE.fg.gray));
     } else {
       for (let i = 0; i < this.installations.length && i < 4; i++) {
         const inst = this.installations[i];
@@ -1042,9 +1096,10 @@ export class AntigravityTuiApp {
               ? paint('[macOS 克隆]', STYLE.fg.brightCyan)
               : paint(`[v${inst.version || '?'}]`, STYLE.fg.brightGreen);
         const stateText = usable ? formatPatchStateLabel(inst.patchState) : '请使用 ide:* 命令';
-        const marker = selected ? paint('● ', STYLE.bold, STYLE.fg.brightGreen) : '○ ';
-        const pathPart = truncatePlain(inst.rootPath, Math.max(18, innerWidth - 42));
-        const text = `${focused ? paint('▸', STYLE.bold, STYLE.fg.brightCyan) : ' '}${marker}${tag} ${pathPart}  ${paint(stateText, STYLE.fg.gray)}`;
+        const marker = selected ? paint('* ', STYLE.bold, STYLE.fg.brightGreen) : '- ';
+        const fixedWidth = 1 + displayWidth(marker) + displayWidth(tag) + 1 + 2 + displayWidth(stateText);
+        const pathPart = truncatePlain(inst.rootPath, Math.max(12, innerWidth - fixedWidth));
+        const text = `${focused ? paint('>', STYLE.bold, STYLE.fg.brightCyan) : ' '}${marker}${tag} ${pathPart}  ${paint(stateText, STYLE.fg.gray)}`;
         listLines.push(text);
         if (usable) {
           const onClick = () => {
@@ -1081,7 +1136,7 @@ export class AntigravityTuiApp {
         },
         {
           id: 'btn:go-install',
-          label: '下一步：安装 / 更新 →',
+          label: '下一步：安装 / 更新 ->',
           variant: 'primary',
           disabled: !this.selectedInstallation,
           focused: this.focusedId === 'btn:go-install',
@@ -1139,7 +1194,7 @@ export class AntigravityTuiApp {
         const verifyLabel = '[ 验证并选定此目录 (Enter) ]';
         const verifyFocused = this.focusedId === verifyId;
         const verifyStyled = verifyFocused
-          ? paint(`▸ 验证并选定此目录 (Enter) ◂`, STYLE.bold, STYLE.fg.black, STYLE.bg.cyan)
+          ? paint(`> 验证并选定此目录 (Enter) <`, STYLE.bold, STYLE.fg.black, STYLE.bg.cyan)
           : paint(verifyLabel, STYLE.bold, STYLE.fg.brightCyan);
         canvas.addHit({
           id: verifyId,
@@ -1153,7 +1208,7 @@ export class AntigravityTuiApp {
         guideLines.push(verifyStyled);
 
         if (this.manualValidationError) {
-          for (const wrapped of wrapText(`✗ ${this.manualValidationError}`, innerWidth - 2)) {
+          for (const wrapped of wrapText(`[X] ${this.manualValidationError}`, innerWidth - 2)) {
             guideLines.push(paint(wrapped, STYLE.fg.brightRed));
           }
           if (this.manualValidationHint) {
@@ -1165,15 +1220,17 @@ export class AntigravityTuiApp {
         guideLines.push('');
       }
 
-      guideLines.push(paint(`常见默认目录：${guide.defaultPaths.join('  或  ')}`, STYLE.fg.brightWhite));
+      for (const wrapped of wrapText(`常见默认目录：${guide.defaultPaths.join('  或  ')}`, innerWidth - 2)) {
+        guideLines.push(paint(wrapped, STYLE.fg.brightWhite));
+      }
       guideLines.push(paint('正确目录应包含的文件：', STYLE.bold, STYLE.fg.brightCyan));
       for (const item of guide.expectedFiles) {
-        for (const wrapped of wrapText(`• ${item}`, innerWidth - 2)) {
+        for (const wrapped of wrapText(`- ${item}`, innerWidth - 2)) {
           guideLines.push(wrapped);
         }
       }
       for (const note of guide.notes) {
-        for (const wrapped of wrapText(`ℹ ${note}`, innerWidth - 2)) {
+        for (const wrapped of wrapText(`[i] ${note}`, innerWidth - 2)) {
           guideLines.push(paint(wrapped, STYLE.fg.gray));
         }
       }
@@ -1190,10 +1247,10 @@ export class AntigravityTuiApp {
 
     // Wizard step indicator
     const stepLabels: { step: InstallStep; label: string }[] = [
-      { step: 'options', label: '① 确认目标与选项' },
-      { step: 'preflight', label: '② 安全预检' },
-      { step: 'running', label: '③ 执行安装' },
-      { step: 'done', label: '④ 完成' },
+      { step: 'options', label: '1. 确认目标与选项' },
+      { step: 'preflight', label: '2. 安全预检' },
+      { step: 'running', label: '3. 执行安装' },
+      { step: 'done', label: '4. 完成' },
     ];
     const stepBar =
       ' ' +
@@ -1203,7 +1260,7 @@ export class AntigravityTuiApp {
             ? paint(` ${s.label} `, STYLE.bold, STYLE.fg.black, STYLE.bg.green)
             : paint(` ${s.label} `, STYLE.fg.gray),
         )
-        .join(paint(' → ', STYLE.fg.gray));
+        .join(paint(' -> ', STYLE.fg.gray));
     canvas.setRow(row, stepBar);
     row += 2;
 
@@ -1213,7 +1270,7 @@ export class AntigravityTuiApp {
       ]);
       const backBtn: ButtonSpec = {
         id: 'btn:back-to-detect',
-        label: '← 返回选择目录',
+        label: '<- 返回选择目录',
         variant: 'primary',
         focused: this.focusedId === 'btn:back-to-detect',
         onClick: () => this.switchTab('detect'),
@@ -1231,15 +1288,15 @@ export class AntigravityTuiApp {
         '当前选中的是 macOS 克隆副本',
         [
           `目标路径：${truncatePlain(inst.rootPath, innerWidth - 12)}`,
-          paint('ℹ 如需重建/升级克隆副本，请先回到 [1 目录检测] 选中官方原版 /Applications/Antigravity.app，再执行克隆安装。', STYLE.fg.brightCyan),
-          paint('ℹ 如需删除此克隆副本，请前往 [3 卸载/还原]。', STYLE.fg.gray),
+          ...wrapText('[i] 如需重建/升级克隆副本，请先回到 [1 目录检测] 选中官方原版 /Applications/Antigravity.app，再执行克隆安装。', innerWidth - 2).map((w) => paint(w, STYLE.fg.brightCyan)),
+          paint('[i] 如需删除此克隆副本，请前往 [3 卸载/还原]。', STYLE.fg.gray),
         ],
         { borderColor: STYLE.fg.cyan },
       );
       const btns: ButtonSpec[] = [
         {
           id: 'btn:clone-back-detect',
-          label: '← 返回选择官方原版',
+          label: '<- 返回选择官方原版',
           variant: 'primary',
           focused: this.focusedId === 'btn:clone-back-detect',
           onClick: () => this.switchTab('detect'),
@@ -1270,22 +1327,21 @@ export class AntigravityTuiApp {
           this.processCheck.otherInstallations.length +
           this.processCheck.unverifiable.length;
         if (activeCount > 0) {
-          infoLines.push(
-            paint(
-              `⚠ 检测到 ${activeCount} 个运行中的 Antigravity/语言服务器进程，请先手动关闭 Antigravity 后再安装！`,
-              STYLE.bold,
-              STYLE.fg.brightYellow,
-            ),
-          );
+          for (const w of wrapText(
+            `[!] 检测到 ${activeCount} 个运行中的 Antigravity/语言服务器进程，请先手动关闭 Antigravity 后再安装！`,
+            innerWidth - 2,
+          )) {
+            infoLines.push(paint(w, STYLE.bold, STYLE.fg.brightYellow));
+          }
         } else if (this.processCheck.error) {
-          infoLines.push(paint(`! ${this.processCheck.error}`, STYLE.fg.brightYellow));
+          infoLines.push(paint(`[!] ${this.processCheck.error}`, STYLE.fg.brightYellow));
         } else {
-          infoLines.push(paint('✓ 未检测到运行中的 Antigravity 进程（安装前请保持关闭）。', STYLE.fg.brightGreen));
+          infoLines.push(paint('[OK] 未检测到运行中的 Antigravity 进程（安装前请保持关闭）。', STYLE.fg.brightGreen));
         }
       } else {
-        infoLines.push(paint('ℹ 安装前请先完全关闭 Antigravity 客户端（本工具不会强制结束进程）。', STYLE.fg.gray));
+        infoLines.push(paint('[i] 安装前请先完全关闭 Antigravity 客户端（本工具不会强制结束进程）。', STYLE.fg.gray));
       }
-      row = canvas.drawCard(row, '步骤 ①：目标与环境确认', infoLines, { borderColor: STYLE.fg.cyan });
+      row = canvas.drawCard(row, '步骤 1：目标与环境确认', infoLines, { borderColor: STYLE.fg.cyan });
 
       // Platform-specific options card
       const optStart = row + 1;
@@ -1384,7 +1440,7 @@ export class AntigravityTuiApp {
 
       if (this.installError) {
         optLines.push('');
-        for (const w of wrapText(`✗ 上次预检错误：${this.installError}`, innerWidth - 2)) {
+        for (const w of wrapText(`[X] 上次预检错误：${this.installError}`, innerWidth - 2)) {
           optLines.push(paint(w, STYLE.fg.brightRed));
         }
       }
@@ -1401,7 +1457,7 @@ export class AntigravityTuiApp {
           },
           {
             id: 'btn:run-preflight',
-            label: '开始安装前安全预检 →',
+            label: '开始安装前安全预检 ->',
             variant: 'primary',
             focused: this.focusedId === 'btn:run-preflight',
             disabled: this.busy,
@@ -1419,31 +1475,31 @@ export class AntigravityTuiApp {
     if (this.installStep === 'preflight' && this.preflightSummary) {
       const pre = this.preflightSummary;
       const lines: string[] = [
-        paint('✓ 全部安全预检通过（尚未对 Antigravity 做任何文件修改）', STYLE.bold, STYLE.fg.brightGreen),
+        paint('[OK] 全部安全预检通过（尚未对 Antigravity 做任何文件修改）', STYLE.bold, STYLE.fg.brightGreen),
         '',
-        `• 目标版本：Antigravity v${pre.version} (${pre.isReapply ? '覆盖更新已有补丁，将基于已校验原版重建' : '全新安装'})`,
-        `• 目标目录：${truncatePlain(pre.resources, innerWidth - 14)}`,
-        `• 补丁包校验：已通过 SHA-256 校验（${pre.payloadFileCount} 个核心与 YAML 运行时文件）`,
-        ...pre.hooksVerified.map((h) => `• 已验证扩展点：${h}`),
+        `- 目标版本：Antigravity v${pre.version} (${pre.isReapply ? '覆盖更新已有补丁，将基于已校验原版重建' : '全新安装'})`,
+        `- 目标目录：${truncatePlain(pre.resources, innerWidth - 14)}`,
+        `- 补丁包校验：已通过 SHA-256 校验（${pre.payloadFileCount} 个核心与 YAML 运行时文件）`,
+        ...pre.hooksVerified.map((h) => `- 已验证扩展点：${h}`),
       ];
       if (this.platform === 'win32') {
         lines.push(
-          `• Windows language_server.exe：${pre.willPatchBinary ? '将修补为本地端口 50999 (fixed)' : formatBinaryModeLabel(pre.binaryMode)}`,
+          `- Windows language_server.exe：${pre.willPatchBinary ? '将修补为本地端口 50999 (fixed)' : formatBinaryModeLabel(pre.binaryMode)}`,
         );
       }
       if (this.platform === 'darwin') {
         lines.push(
           this.macInstallMode === 'clone'
-            ? `• macOS 模式：克隆至 ${this.inputs.macCloneTarget} 并本地 Ad-hoc 重签名`
-            : '• macOS 模式：原地修补（⚠ 将破坏官方代码签名）',
+            ? `- macOS 模式：克隆至 ${this.inputs.macCloneTarget} 并本地 Ad-hoc 重签名`
+            : '- macOS 模式：原地修补（[!] 将破坏官方代码签名）',
         );
       }
-      row = canvas.drawCard(row, '步骤 ②：安全预检结果', lines, { borderColor: STYLE.fg.green });
+      row = canvas.drawCard(row, '步骤 2：安全预检结果', lines, { borderColor: STYLE.fg.green });
       if (row <= bottom) {
         const buttons: ButtonSpec[] = [
           {
             id: 'btn:back-options',
-            label: '← 返回修改选项',
+            label: '<- 返回修改选项',
             focused: this.focusedId === 'btn:back-options',
             onClick: () => {
               this.installStep = 'options';
@@ -1451,7 +1507,7 @@ export class AntigravityTuiApp {
           },
           {
             id: 'btn:confirm-install',
-            label: '确认并开始安装 ✓',
+            label: '确认并开始安装',
             variant: 'success',
             focused: this.focusedId === 'btn:confirm-install',
             disabled: this.busy,
@@ -1468,7 +1524,7 @@ export class AntigravityTuiApp {
 
     if (this.installStep === 'running') {
       const lines = this.installLogs.map((l) => `  ${truncatePlain(l, innerWidth - 4)}`);
-      canvas.drawCard(row, '步骤 ③：正在安装，请稍候...', lines, { borderColor: STYLE.fg.yellow });
+      canvas.drawCard(row, '步骤 3：正在安装，请稍候...', lines, { borderColor: STYLE.fg.yellow });
       return;
     }
 
@@ -1476,29 +1532,29 @@ export class AntigravityTuiApp {
     const doneLines: string[] = [];
     if (this.installResult) {
       const r = this.installResult;
-      doneLines.push(paint(`✓ 安装完成！Antigravity v${r.version} 已成功注入自定义模型扩展。`, STYLE.bold, STYLE.fg.brightGreen));
+      doneLines.push(paint(`[OK] 安装完成！Antigravity v${r.version} 已成功注入自定义模型扩展。`, STYLE.bold, STYLE.fg.brightGreen));
       doneLines.push('');
       if (r.mode === 'macos-clone') {
-        doneLines.push(`• 克隆应用路径：${r.targetApp}`);
-        doneLines.push(`• Bundle ID：${r.bundleId}`);
-        doneLines.push(`• 官方原版未做修改：${r.sourceApp}`);
-        doneLines.push('• 请打开新建的克隆副本（本地 Ad-hoc 签名），进入 设置 → Models & Usage → Custom Models 配置模型。');
+        doneLines.push(`- 克隆应用路径：${r.targetApp}`);
+        doneLines.push(`- Bundle ID：${r.bundleId}`);
+        doneLines.push(`- 官方原版未做修改：${r.sourceApp}`);
+        doneLines.push(...wrapText('- 请打开新建的克隆副本（本地 Ad-hoc 签名），进入 设置 -> Models & Usage -> Custom Models 配置模型。', innerWidth - 2));
       } else {
-        doneLines.push(`• 已修补目录：${r.resources}`);
-        if (r.backup) doneLines.push(`• 原版备份位置：${r.backup}`);
+        doneLines.push(`- 已修补目录：${r.resources}`);
+        if (r.backup) doneLines.push(`- 原版备份位置：${r.backup}`);
         if (r.binaryMode === 'fixed') {
-          doneLines.push('• Windows language_server.exe 已指向本地代理端口 50999。');
+          doneLines.push('- Windows language_server.exe 已指向本地代理端口 50999。');
         }
-        doneLines.push('• 下一步：请手动重新启动 Antigravity，进入 设置 → Models & Usage → Custom Models 添加或导入模型。');
+        doneLines.push(...wrapText('- 下一步：请手动重新启动 Antigravity，进入 设置 -> Models & Usage -> Custom Models 添加或导入模型。', innerWidth - 2));
       }
     } else {
-      doneLines.push(paint('✗ 安装过程中出现错误（原有应用文件已受事务回滚保护）：', STYLE.bold, STYLE.fg.brightRed));
+      doneLines.push(paint('[X] 安装过程中出现错误（原有应用文件已受事务回滚保护）：', STYLE.bold, STYLE.fg.brightRed));
       doneLines.push('');
       for (const w of wrapText(this.installError || '未知错误', innerWidth - 4)) {
         doneLines.push(paint(w, STYLE.fg.brightRed));
       }
     }
-    row = canvas.drawCard(row, '步骤 ④：安装结果', doneLines, {
+    row = canvas.drawCard(row, '步骤 4：安装结果', doneLines, {
       borderColor: this.installResult ? STYLE.fg.green : STYLE.fg.red,
     });
     if (row <= bottom) {
@@ -1538,7 +1594,7 @@ export class AntigravityTuiApp {
       ]);
       const btn: ButtonSpec = {
         id: 'btn:uninstall-back',
-        label: '← 返回目录检测',
+        label: '<- 返回目录检测',
         variant: 'primary',
         focused: this.focusedId === 'btn:uninstall-back',
         onClick: () => this.switchTab('detect'),
@@ -1554,24 +1610,24 @@ export class AntigravityTuiApp {
       `应用版本：v${inst.version || '未知'}   当前状态：${formatPatchStateLabel(inst.patchState)}`,
       ...(inst.backupPath ? [`备份位置：${truncatePlain(inst.backupPath, innerWidth - 12)}`] : []),
       '',
-      paint('ℹ 卸载与还原仅恢复 Antigravity 程序文件，不会删除 ~/.gemini/antigravity 中的模型配置与凭据。', STYLE.fg.brightCyan),
+      ...wrapText('[i] 卸载与还原仅恢复 Antigravity 程序文件，不会删除 ~/.gemini/antigravity 中的模型配置与凭据。', innerWidth - 2).map((w) => paint(w, STYLE.fg.brightCyan)),
     ];
 
     if (inst.patchState === 'unpatched') {
-      infoLines.push(paint('✓ 当前目录已经是官方原版，无需卸载。', STYLE.fg.brightGreen));
+      infoLines.push(paint('[OK] 当前目录已经是官方原版，无需卸载。', STYLE.fg.brightGreen));
     } else if (inst.patchState === 'updated-upstream') {
       infoLines.push(
-        paint(
-          '⚠ 检测到 Antigravity 已官方升级：切勿用旧版本备份覆盖新版本！如需继续使用补丁，请前往 [2 安装/更新] 重新安装。',
-          STYLE.fg.brightYellow,
-        ),
+        ...wrapText(
+          '[!] 检测到 Antigravity 已官方升级：切勿用旧版本备份覆盖新版本！如需继续使用补丁，请前往 [2 安装/更新] 重新安装。',
+          innerWidth - 2,
+        ).map((w) => paint(w, STYLE.fg.brightYellow)),
       );
     } else if (inst.patchState === 'modified-unknown') {
       infoLines.push(
-        paint(
-          '⚠ 无法安全还原：文件在打补丁后发生未知改动，或缺少本工具的原版 SHA-256 备份。建议重新运行官方安装包恢复干净原版。',
-          STYLE.fg.brightRed,
-        ),
+        ...wrapText(
+          '[!] 无法安全还原：文件在打补丁后发生未知改动，或缺少本工具的原版 SHA-256 备份。建议重新运行官方安装包恢复干净原版。',
+          innerWidth - 2,
+        ).map((w) => paint(w, STYLE.fg.brightRed)),
       );
     }
 
@@ -1644,7 +1700,7 @@ export class AntigravityTuiApp {
       } else if (inst.patchState === 'updated-upstream') {
         buttons.push({
           id: 'btn:reinstall-after-update',
-          label: '前往重新安装补丁 →',
+          label: '前往重新安装补丁 ->',
           variant: 'primary',
           focused: this.focusedId === 'btn:reinstall-after-update',
           onClick: () => this.switchTab('install'),
@@ -1670,10 +1726,10 @@ export class AntigravityTuiApp {
       const resultLines: string[] = [];
       for (const line of this.uninstallLogs) resultLines.push(truncatePlain(line, innerWidth - 2));
       if (this.uninstallResult) {
-        resultLines.push(paint(`✓ 已完成操作：${this.uninstallResult.target}`, STYLE.bold, STYLE.fg.brightGreen));
+        resultLines.push(paint(`[OK] 已完成操作：${this.uninstallResult.target}`, STYLE.bold, STYLE.fg.brightGreen));
       }
       if (this.uninstallError) {
-        for (const w of wrapText(`✗ ${this.uninstallError}`, innerWidth - 2)) {
+        for (const w of wrapText(`[X] ${this.uninstallError}`, innerWidth - 2)) {
           resultLines.push(paint(w, STYLE.fg.brightRed));
         }
       }
@@ -1692,7 +1748,7 @@ export class AntigravityTuiApp {
       ov.mode === 'providers'
         ? paint('YAML 配置模式 (providers.yaml)', STYLE.fg.brightGreen)
         : ov.mode === 'legacy'
-          ? paint(`旧版 JSON 模式 (custom_models.json · ${ov.legacyModelCount} 个模型)`, STYLE.fg.brightYellow)
+          ? paint(`旧版 JSON 模式 (custom_models.json | ${ov.legacyModelCount} 个模型)`, STYLE.fg.brightYellow)
           : paint('未初始化（空目录）', STYLE.fg.gray);
 
     const headerLines: string[] = [];
@@ -1722,14 +1778,15 @@ export class AntigravityTuiApp {
         activate: () => this.applyDataDirectoryChange(),
       });
     } else {
-      headerLines.push(`数据目录：${truncatePlain(ov.directory, innerWidth - 12)}   模式：${modeLabel}`);
+      const dirBudget = Math.max(12, innerWidth - 19 - displayWidth(modeLabel));
+      headerLines.push(`数据目录：${truncatePlain(ov.directory, dirBudget)}   模式：${modeLabel}`);
     }
     headerLines.push(
       `YAML：${ov.providerCount} 个 Provider / ${ov.modelCount} 个模型 / ${ov.routingRuleCount} 条路由   ` +
         `身份映射：${ov.hasIdentities ? '有' : '无'}   加密凭据：${ov.credentialRecordCount} 条   本机备份：${ov.backups.length} 份`,
     );
     if (ov.error) {
-      headerLines.push(paint(`✗ ${truncatePlain(ov.error, innerWidth - 4)}`, STYLE.fg.brightRed));
+      headerLines.push(paint(`[X] ${truncatePlain(ov.error, innerWidth - 6)}`, STYLE.fg.brightRed));
     }
     row = canvas.drawCard(row, '数据目录状态总览（凭据仅存本机，导出绝不包含密钥）', headerLines, {
       borderColor: STYLE.fg.cyan,
@@ -1830,15 +1887,15 @@ export class AntigravityTuiApp {
           const status = p.enabled ? paint('启用', STYLE.fg.brightGreen) : paint('停用', STYLE.fg.gray);
           const cred = p.hasSavedCredentialRecord ? paint('[已存密钥]', STYLE.fg.brightCyan) : paint('[无本机密钥]', STYLE.fg.gray);
           lines.push(
-            `• ${p.displayName} (${p.providerId}) · ${p.api} · ${p.modelCount} 模型 · ${status} ${cred}`,
+            `- ${p.displayName} (${p.providerId}) | ${p.api} | ${p.modelCount} 模型 | ${status} ${cred}`,
           );
         }
       }
       lines.push('');
       lines.push(paint('数据功能说明：', STYLE.bold, STYLE.fg.white));
-      lines.push('• YAML 导出/导入：跨设备共享 Provider 与模型，支持按 UUID 合并或预览后覆盖，不含密钥。');
-      lines.push('• 完整数据包 (.json)：打包 providers.yaml + 原生身份映射 + 路由规则（带 SHA-256，不含密钥）。');
-      lines.push('• 本机备份/恢复：备份整个配置目录（可选包含本机加密凭据，仅限同机同账户恢复）。');
+      lines.push(...wrapText('- YAML 导出/导入：跨设备共享 Provider 与模型，支持按 UUID 合并或预览后覆盖，不含密钥。', innerWidth - 2));
+      lines.push(...wrapText('- 完整数据包 (.json)：打包 providers.yaml + 原生身份映射 + 路由规则（带 SHA-256，不含密钥）。', innerWidth - 2));
+      lines.push(...wrapText('- 本机备份/恢复：备份整个配置目录（可选包含本机加密凭据，仅限同机同账户恢复）。', innerWidth - 2));
       canvas.drawCard(row, '数据总览', lines.slice(0, Math.max(3, bottom - row - 2)));
       return;
     }
@@ -1870,7 +1927,7 @@ export class AntigravityTuiApp {
             start + lines.length,
             3,
             this.exportProviderRecordId === p.recordId,
-            `仅导出：${p.displayName} (${p.providerId} · ${p.modelCount} 模型)`,
+            `仅导出：${p.displayName} (${p.providerId} | ${p.modelCount} 模型)`,
             { id: pid, focused: this.focusedId === pid, onClick: pick },
           ),
         );
@@ -1908,7 +1965,7 @@ export class AntigravityTuiApp {
       if (row <= bottom) {
         const btn: ButtonSpec = {
           id: 'btn:do-export-yaml',
-          label: '执行导出 YAML ✓',
+          label: '执行导出 YAML',
           variant: 'success',
           disabled: !ov.hasProvidersYaml,
           focused: this.focusedId === 'btn:do-export-yaml',
@@ -1992,15 +2049,15 @@ export class AntigravityTuiApp {
           ),
         );
         if (pv.addedProviders.length) {
-          lines.push(`• 新增 Provider：${truncatePlain(pv.addedProviders.join(', '), innerWidth - 18)}`);
+          lines.push(`- 新增 Provider：${truncatePlain(pv.addedProviders.join(', '), innerWidth - 18)}`);
         }
         if (pv.updatedProviders.length) {
-          lines.push(`• 更新 Provider：${truncatePlain(pv.updatedProviders.join(', '), innerWidth - 18)}`);
+          lines.push(`- 更新 Provider：${truncatePlain(pv.updatedProviders.join(', '), innerWidth - 18)}`);
         }
         if (pv.deletedItems.length) {
           lines.push(
             paint(
-              `• 将移除 ${pv.deletedItems.length} 项：${truncatePlain(pv.deletedItems.map((d) => d.name).join(', '), innerWidth - 20)}`,
+              `- 将移除 ${pv.deletedItems.length} 项：${truncatePlain(pv.deletedItems.map((d) => d.name).join(', '), innerWidth - 20)}`,
               STYLE.fg.brightYellow,
             ),
           );
@@ -2022,7 +2079,7 @@ export class AntigravityTuiApp {
           },
           {
             id: 'btn:confirm-yaml-import',
-            label: '确认写入配置 ✓',
+            label: '确认写入配置',
             variant: 'success',
             disabled: !this.yamlImportPreviewHandle,
             focused: this.focusedId === 'btn:confirm-yaml-import',
@@ -2085,17 +2142,17 @@ export class AntigravityTuiApp {
       );
       if (ov.hasLegacyModels) this.registerFocus({ id: cbId, kind: 'toggle', activate: toggleLegacy });
       lines.push(
-        paint(
+        ...wrapText(
           '打包范围：providers.yaml、custom_model_identities.json、provider_legacy_aliases.json、native_model_redirects.json（均带 SHA-256 校验，绝不含密钥）。',
-          STYLE.fg.gray,
-        ),
+          innerWidth - 2,
+        ).map((w) => paint(w, STYLE.fg.gray)),
       );
       this.appendDataResultLines(lines, innerWidth);
       row = canvas.drawCard(row, '导出完整可迁移配置数据包 (.json)', lines.slice(0, Math.max(4, bottom - row - 4)));
       if (row <= bottom) {
         const btn: ButtonSpec = {
           id: 'btn:do-export-bundle',
-          label: '导出完整数据包 ✓',
+          label: '导出完整数据包',
           variant: 'success',
           focused: this.focusedId === 'btn:do-export-bundle',
           onClick: () => this.runExportBundle(),
@@ -2139,13 +2196,13 @@ export class AntigravityTuiApp {
         lines.push('');
         lines.push(
           paint(
-            `✓ SHA-256 校验通过（导出时间：${bp.exportedAt} · v${bp.addonVersion}）`,
+            `[OK] SHA-256 校验通过（导出时间：${bp.exportedAt} | v${bp.addonVersion}）`,
             STYLE.bold,
             STYLE.fg.brightGreen,
           ),
         );
-        lines.push(`• 包含文件：${bp.fileNames.join(', ')}`);
-        lines.push(`• YAML 模型：${bp.providerCount} 个 Provider / ${bp.modelCount} 个模型   原生身份映射：${bp.hasIdentities ? '有' : '无'}`);
+        lines.push(`- 包含文件：${bp.fileNames.join(', ')}`);
+        lines.push(`- YAML 模型：${bp.providerCount} 个 Provider / ${bp.modelCount} 个模型   原生身份映射：${bp.hasIdentities ? '有' : '无'}`);
         for (const w of bp.warnings.slice(0, 2)) {
           lines.push(paint(`! ${truncatePlain(w, innerWidth - 4)}`, STYLE.fg.brightYellow));
         }
@@ -2163,7 +2220,7 @@ export class AntigravityTuiApp {
           },
           {
             id: 'btn:confirm-bundle-import',
-            label: '确认恢复数据包 ✓',
+            label: '确认恢复数据包',
             variant: 'success',
             disabled: !this.bundleImportPreview,
             focused: this.focusedId === 'btn:confirm-bundle-import',
@@ -2232,8 +2289,8 @@ export class AntigravityTuiApp {
           this.selectedBackupPath = bk.path;
           this.inputs.restoreBackupPath = bk.path;
         };
-        const label = `${chosen ? paint('● ', STYLE.fg.brightGreen) : '○ '}${bk.name} (${bk.fileNames.length} 项${bk.includesCredentials ? ' · 含加密凭据' : ''})`;
-        lines.push((this.focusedId === bkId ? paint('▸ ', STYLE.fg.brightCyan) : '  ') + truncatePlain(label, innerWidth - 4));
+        const label = `${chosen ? paint('* ', STYLE.fg.brightGreen) : '- '}${bk.name} (${bk.fileNames.length} 项${bk.includesCredentials ? ' | 含加密凭据' : ''})`;
+        lines.push((this.focusedId === bkId ? paint('> ', STYLE.fg.brightCyan) : '  ') + truncateAnsi(label, innerWidth - 4));
         canvas.addHit({ id: bkId, x1: 3, y1: bkRow, x2: canvas.width - 2, y2: bkRow, onClick: onPick });
         this.registerFocus({ id: bkId, kind: 'item', activate: onPick });
       }
@@ -2305,29 +2362,29 @@ export class AntigravityTuiApp {
     if (this.diagnosticLoading) {
       lines.push(paint('正在执行只读环境诊断，请稍候...', STYLE.fg.brightCyan));
     } else if (!this.diagnosticReport) {
-      lines.push('点击上方“重新运行环境诊断”开始检查。');
+      lines.push('点击上方「重新运行环境诊断」开始检查。');
     } else {
       const rep = this.diagnosticReport;
       lines.push(
         rep.healthy
-          ? paint('✓ 总体状态：健康（无阻塞性错误）', STYLE.bold, STYLE.fg.brightGreen)
-          : paint('! 总体状态：存在需要修复的错误项', STYLE.bold, STYLE.fg.brightRed),
+          ? paint('[OK] 总体状态：健康（无阻塞性错误）', STYLE.bold, STYLE.fg.brightGreen)
+          : paint('[!] 总体状态：存在需要修复的错误项', STYLE.bold, STYLE.fg.brightRed),
       );
-      lines.push(paint(`检测时间：${rep.generatedAt}   数据目录：${rep.dataDirectory}`, STYLE.fg.gray));
+      lines.push(paint(truncatePlain(`检测时间：${rep.generatedAt}   数据目录：${rep.dataDirectory}`, innerWidth), STYLE.fg.gray));
       lines.push('');
       for (const check of rep.checks) {
         const tag =
           check.status === 'ok'
-            ? paint('[✓ 正常]', STYLE.bold, STYLE.fg.brightGreen)
+            ? paint('[OK 正常]', STYLE.bold, STYLE.fg.brightGreen)
             : check.status === 'warning'
-              ? paint('[! 警告]', STYLE.bold, STYLE.fg.brightYellow)
+              ? paint('[!  警告]', STYLE.bold, STYLE.fg.brightYellow)
               : check.status === 'error'
-                ? paint('[✗ 错误]', STYLE.bold, STYLE.fg.brightRed)
-                : paint('[i 信息]', STYLE.fg.brightCyan);
-        const wrapped = wrapText(`${check.name}：${check.message}`, Math.max(20, innerWidth - 11));
+                ? paint('[X  错误]', STYLE.bold, STYLE.fg.brightRed)
+                : paint('[i  信息]', STYLE.fg.brightCyan);
+        const wrapped = wrapText(`${check.name}：${check.message}`, Math.max(16, innerWidth - 11));
         lines.push(`${tag} ${wrapped[0]}`);
         for (let i = 1; i < wrapped.length; i++) {
-          lines.push(`         ${wrapped[i]}`);
+          lines.push(`          ${wrapped[i]}`);
         }
       }
     }
@@ -2372,7 +2429,12 @@ export async function launchInteractiveTui(options: TuiAppOptions = {}): Promise
     }
     stdin.pause();
     stdout.write(
-      TERM.pasteOff + TERM.mouseOff + TERM.cursorShow + TERM.reset + TERM.altScreenOff,
+      TERM.pasteOff +
+        TERM.mouseOff +
+        TERM.cursorShow +
+        STYLE.reset +
+        TERM.wrapOn +
+        TERM.altScreenOff,
     );
   };
 
@@ -2418,7 +2480,15 @@ export async function launchInteractiveTui(options: TuiAppOptions = {}): Promise
   };
 
   try {
-    stdout.write(TERM.altScreenOn + TERM.cursorHide + TERM.mouseOn + TERM.pasteOn);
+    stdout.write(
+      TERM.altScreenOn +
+        TERM.wrapOff +
+        TERM.cursorHide +
+        TERM.mouseOn +
+        TERM.pasteOn +
+        STYLE.reset +
+        TERM.clear,
+    );
     stdin.setRawMode(true);
     stdin.resume();
     stdin.on('data', onData);

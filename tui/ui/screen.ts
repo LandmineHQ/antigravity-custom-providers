@@ -1,4 +1,4 @@
-import { displayWidth, padRight, paint, STYLE, TERM, truncatePlain } from './ansi';
+import { displayWidth, fitAnsi, paint, STYLE, TERM, truncateAnsi, truncatePlain } from './ansi';
 
 export interface HitRegion {
   id: string;
@@ -24,6 +24,25 @@ export interface ScreenFrame {
   height: number;
   lines: string[];
   hitRegions: HitRegion[];
+  fullClear?: boolean;
+}
+
+export interface ScreenCanvasOptions {
+  /** Use pure ASCII box borders (+, -, |) for terminals like classic Windows ConHost CP936. */
+  asciiBorders?: boolean;
+}
+
+/**
+ * Detect classic Windows ConHost (no Windows Terminal / modern terminal emulator),
+ * where CJK raster fonts (e.g. NSimSun under CP936) clip or widen Unicode box-drawing glyphs.
+ */
+export function shouldUseAsciiBorders(
+  platform: NodeJS.Platform = process.platform,
+  env: NodeJS.ProcessEnv = process.env,
+): boolean {
+  if (platform !== 'win32') return false;
+  if (env.WT_SESSION || env.TERM_PROGRAM || env.TERM) return false;
+  return true;
 }
 
 /**
@@ -33,24 +52,34 @@ export interface ScreenFrame {
 export class ScreenCanvas {
   readonly width: number;
   readonly height: number;
+  readonly asciiBorders: boolean;
   private readonly rows: string[];
   readonly hitRegions: HitRegion[] = [];
 
-  constructor(width: number, height: number) {
-    this.width = Math.max(40, width);
-    this.height = Math.max(16, height);
+  constructor(width: number, height: number, options: ScreenCanvasOptions = {}) {
+    this.width = Math.max(1, Math.floor(width || 80));
+    this.height = Math.max(1, Math.floor(height || 24));
+    this.asciiBorders = Boolean(options.asciiBorders);
     this.rows = Array.from({ length: this.height }, () => '');
   }
 
-  /** Set the full content of a 1-based row. */
+  /** Set the full content of a 1-based row (clamped strictly to screen width; last row avoids bottom-right cell). */
   setRow(row: number, content: string): void {
     if (row < 1 || row > this.height) return;
-    this.rows[row - 1] = content;
+    const maxCols = row === this.height ? Math.max(1, this.width - 1) : this.width;
+    this.rows[row - 1] = truncateAnsi(content, maxCols, '');
   }
 
   /** Register a 1-based clickable bounding box. */
   addHit(region: HitRegion): void {
-    this.hitRegions.push(region);
+    if (region.y1 < 1 || region.y1 > this.height || region.x1 > this.width) return;
+    this.hitRegions.push({
+      ...region,
+      x1: Math.max(1, region.x1),
+      x2: Math.min(this.width, region.x2),
+      y1: Math.max(1, region.y1),
+      y2: Math.min(this.height, region.y2),
+    });
   }
 
   /** Render a bordered card starting at `topRow` (1-based) and return the next free row. */
@@ -62,35 +91,38 @@ export class ScreenCanvas {
   ): number {
     const border = options.borderColor ?? STYLE.fg.gray;
     const titleColor = options.titleColor ?? STYLE.fg.brightCyan;
-    const innerWidth = Math.max(10, this.width - 4);
-    const titleText = title ? ` ${truncatePlain(title, innerWidth - 4)} ` : '';
+    const box = this.asciiBorders
+      ? { tl: '+', tr: '+', bl: '+', br: '+', h: '-', v: '|' }
+      : { tl: '┌', tr: '┐', bl: '└', br: '┘', h: '─', v: '│' };
+    const innerWidth = Math.max(1, this.width - 4);
+    const titleText = title && innerWidth > 4 ? ` ${truncatePlain(title, innerWidth - 4)} ` : '';
     const titleW = displayWidth(titleText);
-    const topFill = Math.max(0, this.width - 2 - 1 - titleW);
+    const topFill = Math.max(0, this.width - 3 - titleW);
 
     this.setRow(
       topRow,
-      paint('╭─', border) +
+      paint(box.tl + box.h, border) +
         (titleText ? paint(titleText, STYLE.bold, titleColor) : '') +
-        paint('─'.repeat(topFill) + '╮', border),
+        paint(box.h.repeat(topFill) + box.tr, border),
     );
 
     let r = topRow + 1;
     for (const line of bodyLines) {
       if (r >= this.height) break;
-      const padded = padRight(line, innerWidth);
-      this.setRow(r, `${paint('│', border)} ${padded} ${paint('│', border)}`);
+      const fitted = fitAnsi(line, innerWidth);
+      this.setRow(r, `${paint(box.v, border)} ${fitted} ${paint(box.v, border)}`);
       r++;
     }
 
     if (r <= this.height) {
-      this.setRow(r, paint(`╰${'─'.repeat(Math.max(0, this.width - 2))}╯`, border));
+      this.setRow(r, paint(`${box.bl}${box.h.repeat(Math.max(0, this.width - 2))}${box.br}`, border));
     }
     return r + 1;
   }
 
   /**
    * Render a horizontal row of clickable buttons at 1-based `row`, starting at `startCol`,
-   * registering exact hit regions for every enabled button.
+   * registering exact hit regions for every enabled button that fits within screen width.
    */
   drawButtonRow(row: number, startCol: number, buttons: ButtonSpec[], prefix = ''): void {
     if (row < 1 || row > this.height) return;
@@ -98,8 +130,9 @@ export class ScreenCanvas {
     let line = prefix;
     for (const btn of buttons) {
       const text = ` ${btn.label} `;
-      const raw = btn.focused ? `▸${text}◂` : `[${text}]`;
+      const raw = btn.focused ? `>${text}<` : `[${text}]`;
       const w = displayWidth(raw);
+      if (col > this.width) break;
       let styled: string;
       if (btn.disabled) {
         styled = paint(raw, STYLE.dim, STYLE.fg.gray);
@@ -120,7 +153,7 @@ export class ScreenCanvas {
       } else {
         styled = paint(raw, STYLE.fg.white);
       }
-      if (!btn.disabled) {
+      if (!btn.disabled && col + w - 1 <= this.width) {
         this.addHit({
           id: btn.id,
           x1: col,
@@ -144,11 +177,13 @@ export class ScreenCanvas {
     label: string,
     opts: { id: string; focused?: boolean; disabled?: boolean; onClick: () => void },
   ): string {
-    const mark = checked ? paint('[✓]', STYLE.bold, STYLE.fg.brightGreen) : paint('[ ]', STYLE.fg.gray);
-    const plain = `[ ] ${label}`;
+    const mark = checked ? paint('[x]', STYLE.bold, STYLE.fg.brightGreen) : paint('[ ]', STYLE.fg.gray);
+    const maxLabelWidth = Math.max(8, this.width - col - 8);
+    const shownLabel = truncatePlain(label, maxLabelWidth);
+    const plain = `[ ] ${shownLabel}`;
     const text = opts.focused
-      ? paint(`▸ `, STYLE.bold, STYLE.fg.brightCyan) + mark + ' ' + paint(label, STYLE.bold, STYLE.fg.brightWhite, STYLE.underline)
-      : `  ${mark} ${opts.disabled ? paint(label, STYLE.dim, STYLE.fg.gray) : label}`;
+      ? paint(`> `, STYLE.bold, STYLE.fg.brightCyan) + mark + ' ' + paint(shownLabel, STYLE.bold, STYLE.fg.brightWhite, STYLE.underline)
+      : `  ${mark} ${opts.disabled ? paint(shownLabel, STYLE.dim, STYLE.fg.gray) : shownLabel}`;
     if (!opts.disabled) {
       this.addHit({
         id: opts.id,
@@ -170,11 +205,13 @@ export class ScreenCanvas {
     label: string,
     opts: { id: string; focused?: boolean; onClick: () => void },
   ): string {
-    const dot = selected ? paint('(●)', STYLE.bold, STYLE.fg.brightCyan) : paint('( )', STYLE.fg.gray);
-    const plain = `( ) ${label}`;
+    const dot = selected ? paint('(*)', STYLE.bold, STYLE.fg.brightCyan) : paint('( )', STYLE.fg.gray);
+    const maxLabelWidth = Math.max(8, this.width - col - 8);
+    const shownLabel = truncatePlain(label, maxLabelWidth);
+    const plain = `( ) ${shownLabel}`;
     const text = opts.focused
-      ? paint(`▸ `, STYLE.bold, STYLE.fg.brightCyan) + dot + ' ' + paint(label, STYLE.bold, STYLE.fg.brightWhite, STYLE.underline)
-      : `  ${dot} ${label}`;
+      ? paint(`> `, STYLE.bold, STYLE.fg.brightCyan) + dot + ' ' + paint(shownLabel, STYLE.bold, STYLE.fg.brightWhite, STYLE.underline)
+      : `  ${dot} ${shownLabel}`;
     this.addHit({
       id: opts.id,
       x1: col,
@@ -195,23 +232,26 @@ export class ScreenCanvas {
     placeholder: string,
     opts: { id: string; focused: boolean; onClick: () => void },
   ): string {
-    const inner = Math.max(12, boxWidth - 4);
+    const safeBoxWidth = Math.max(10, Math.min(boxWidth, Math.max(10, this.width - col - 1)));
+    const inner = Math.max(6, safeBoxWidth - 4);
     let shown: string;
     if (!value) {
       shown = opts.focused
-        ? paint('▏', STYLE.bold, STYLE.fg.brightCyan) + paint(truncatePlain(placeholder, inner - 1), STYLE.dim, STYLE.fg.gray)
+        ? paint('|', STYLE.bold, STYLE.fg.brightCyan) + paint(truncatePlain(placeholder, inner - 1), STYLE.dim, STYLE.fg.gray)
         : paint(truncatePlain(placeholder, inner), STYLE.dim, STYLE.fg.gray);
     } else {
       // Keep the tail visible when typing long paths
       let visible = value;
       while (displayWidth(visible) > inner - (opts.focused ? 1 : 0)) {
-        visible = visible.slice(1);
+        const chars = Array.from(visible);
+        chars.shift();
+        visible = chars.join('');
       }
       shown = opts.focused
-        ? paint(visible, STYLE.fg.brightWhite) + paint('▏', STYLE.bold, STYLE.fg.brightCyan)
+        ? paint(visible, STYLE.fg.brightWhite) + paint('|', STYLE.bold, STYLE.fg.brightCyan)
         : paint(visible, STYLE.fg.white);
     }
-    const padded = padRight(shown, inner);
+    const padded = fitAnsi(shown, inner, '');
     const borderColor = opts.focused ? STYLE.fg.brightCyan : STYLE.fg.gray;
     const rendered =
       paint('[ ', borderColor) + padded + paint(' ]', borderColor);
@@ -219,19 +259,20 @@ export class ScreenCanvas {
       id: opts.id,
       x1: col,
       y1: row,
-      x2: Math.min(this.width - 2, col + boxWidth - 1),
+      x2: Math.min(this.width - 2, col + safeBoxWidth - 1),
       y2: row,
       onClick: opts.onClick,
     });
     return rendered;
   }
 
-  build(): ScreenFrame {
+  build(options: { fullClear?: boolean } = {}): ScreenFrame {
     return {
       width: this.width,
       height: this.height,
       lines: [...this.rows],
       hitRegions: [...this.hitRegions],
+      ...(options.fullClear ? { fullClear: true } : {}),
     };
   }
 }
@@ -261,20 +302,25 @@ export class ScreenFlusher {
 
   flush(write: (text: string) => void, frame: ScreenFrame): void {
     const resized = frame.width !== this.prevWidth || frame.height !== this.prevHeight;
+    const fullClear = resized || Boolean(frame.fullClear);
     let out = '';
-    if (resized) {
-      out += TERM.clear;
+    if (fullClear) {
+      out += `${STYLE.reset}${TERM.wrapOff}${TERM.clear}`;
       this.prevLines = [];
       this.prevWidth = frame.width;
       this.prevHeight = frame.height;
     }
+    const nextLines: string[] = [];
     for (let i = 0; i < frame.lines.length; i++) {
-      const next = frame.lines[i] ?? '';
-      if (resized || this.prevLines[i] !== next) {
-        out += `${TERM.moveTo(i + 1, 1)}${TERM.clearLine}${next}${STYLE.reset}`;
+      const maxCols = i === frame.lines.length - 1 ? Math.max(1, frame.width - 1) : frame.width;
+      const next = truncateAnsi(frame.lines[i] ?? '', maxCols, '');
+      nextLines.push(next);
+      if (fullClear || this.prevLines[i] !== next) {
+        if (!out) out += TERM.wrapOff;
+        out += `${TERM.moveTo(i + 1, 1)}${STYLE.reset}${TERM.clearLine}${next}${STYLE.reset}`;
       }
     }
     if (out) write(out);
-    this.prevLines = [...frame.lines];
+    this.prevLines = nextLines;
   }
 }

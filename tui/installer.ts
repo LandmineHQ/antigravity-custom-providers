@@ -205,9 +205,9 @@ export async function runPreflightCheck(options: InstallerRunOptions): Promise<P
       payloadSource: payload.source,
       payloadFileCount: payload.fileCount,
       hooksVerified: [
-        'dist/main.js → app.whenReady() 启动钩子',
-        'dist/languageServer.js → startLanguageServer 本地推理端点参数',
-        'dist/preload.js → 设置界面安全注入脚本',
+        'dist/main.js -> app.whenReady() 启动钩子',
+        'dist/languageServer.js -> startLanguageServer 本地推理端点参数',
+        'dist/preload.js -> 设置界面安全注入脚本',
       ],
     };
   }, options.payloadOverrides);
@@ -429,7 +429,7 @@ export async function runDiagnostics(options: {
             'Windows 模型目录端点',
             endpointCheck.status as DiagnosticCheck['status'],
             pre.binaryMode === 'dynamic'
-              ? '当前 language_server.exe 仍指向远程 Cloud Code 端点。如原生模型列表中缺少自定义模型，可在安装向导中勾选“修补 language_server.exe”（需占用本地 50999 端口）。'
+              ? '当前 language_server.exe 仍指向远程 Cloud Code 端点。如原生模型列表中缺少自定义模型，可在安装向导中勾选「修补 language_server.exe」（需占用本地 50999 端口）。'
               : 'language_server.exe 已配置为本地代理端口 50999。',
           );
         }
@@ -438,7 +438,7 @@ export async function runDiagnostics(options: {
       }
     }
   } else {
-    add('安装目标', 'info', '尚未选择 Antigravity 目录（可先在“目录检测”页识别或手动输入）。');
+    add('安装目标', 'info', '尚未选择 Antigravity 目录（可先在「目录检测」页识别或手动输入）。');
   }
 
   // 3. YAML configuration (`providers.yaml`)
@@ -491,7 +491,7 @@ export async function runDiagnostics(options: {
     add('旧版配置 (custom_models.json)', 'info', '无旧版 custom_models.json');
   }
 
-  // 5. Encrypted credentials presence (metadata only — NEVER decrypt or print values)
+  // 5. Encrypted credentials presence (metadata only - NEVER decrypt or print values)
   const credPath = path.join(dataDirectory, 'provider_credentials.json');
   if (fs.existsSync(credPath)) {
     try {

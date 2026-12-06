@@ -5,6 +5,8 @@ export const ESC = '\x1b';
 export const TERM = {
   altScreenOn: `${ESC}[?1049h`,
   altScreenOff: `${ESC}[?1049l`,
+  wrapOff: `${ESC}[?7l`,
+  wrapOn: `${ESC}[?7h`,
   cursorHide: `${ESC}[?25l`,
   cursorShow: `${ESC}[?25h`,
   mouseOn: `${ESC}[?1000h${ESC}[?1006h`,
@@ -90,6 +92,34 @@ export function codePointWidth(cp: number): number {
     (cp >= 0x1100 && cp <= 0x115f) ||
     cp === 0x2329 ||
     cp === 0x232a ||
+    (cp >= 0x2614 && cp <= 0x2615) ||
+    (cp >= 0x2648 && cp <= 0x2653) ||
+    cp === 0x267f ||
+    cp === 0x2693 ||
+    cp === 0x26a1 ||
+    (cp >= 0x26aa && cp <= 0x26ab) ||
+    (cp >= 0x26bd && cp <= 0x26be) ||
+    (cp >= 0x26c4 && cp <= 0x26c5) ||
+    cp === 0x26ce ||
+    cp === 0x26d4 ||
+    cp === 0x26ea ||
+    (cp >= 0x26f2 && cp <= 0x26f3) ||
+    cp === 0x26f5 ||
+    cp === 0x26fa ||
+    cp === 0x26fd ||
+    cp === 0x2705 ||
+    (cp >= 0x270a && cp <= 0x270b) ||
+    cp === 0x2728 ||
+    cp === 0x274c ||
+    cp === 0x274e ||
+    (cp >= 0x2753 && cp <= 0x2755) ||
+    cp === 0x2757 ||
+    (cp >= 0x2795 && cp <= 0x2797) ||
+    cp === 0x27b0 ||
+    cp === 0x27bf ||
+    (cp >= 0x2b1b && cp <= 0x2b1c) ||
+    cp === 0x2b50 ||
+    cp === 0x2b55 ||
     (cp >= 0x2e80 && cp <= 0x303e) ||
     (cp >= 0x3040 && cp <= 0x33ff) ||
     (cp >= 0x3400 && cp <= 0x4dbf) ||
@@ -101,7 +131,7 @@ export function codePointWidth(cp: number): number {
     (cp >= 0xfe30 && cp <= 0xfe6f) ||
     (cp >= 0xff00 && cp <= 0xff60) ||
     (cp >= 0xffe0 && cp <= 0xffe6) ||
-    (cp >= 0x1f300 && cp <= 0x1f9ff) ||
+    (cp >= 0x1f300 && cp <= 0x1faff) ||
     (cp >= 0x20000 && cp <= 0x3fffd)
   ) {
     return 2;
@@ -120,11 +150,21 @@ export function displayWidth(text: string): number {
 }
 
 /** Truncate a plain string to fit within `maxWidth` columns without splitting CJK glyphs. */
-export function truncatePlain(text: string, maxWidth: number, ellipsis = '…'): string {
+export function truncatePlain(text: string, maxWidth: number, ellipsis = '...'): string {
   if (maxWidth <= 0) return '';
   if (displayWidth(text) <= maxWidth) return text;
   const ellWidth = displayWidth(ellipsis);
-  if (maxWidth <= ellWidth) return ellipsis.slice(0, maxWidth);
+  if (maxWidth <= ellWidth) {
+    let tiny = '';
+    let used = 0;
+    for (const ch of ellipsis) {
+      const w = codePointWidth(ch.codePointAt(0) ?? 0);
+      if (used + w > maxWidth) break;
+      tiny += ch;
+      used += w;
+    }
+    return tiny;
+  }
   const limit = maxWidth - ellWidth;
   let out = '';
   let used = 0;
@@ -135,6 +175,54 @@ export function truncatePlain(text: string, maxWidth: number, ellipsis = '…'):
     used += w;
   }
   return out + ellipsis;
+}
+
+/**
+ * Truncate a possibly ANSI-styled string to fit strictly within `maxWidth` terminal columns.
+ * Preserves ANSI CSI sequences and resets styling at the end when truncated so colors never leak.
+ */
+export function truncateAnsi(text: string, maxWidth: number, ellipsis = '...'): string {
+  if (maxWidth <= 0) return '';
+  if (displayWidth(text) <= maxWidth) return text;
+  const ellWidth = displayWidth(ellipsis);
+  const useEllipsis = ellWidth > 0 && maxWidth > ellWidth;
+  const limit = useEllipsis ? maxWidth - ellWidth : maxWidth;
+  // eslint-disable-next-line no-control-regex
+  const csiSticky = /\x1b\[[0-9;?]*[A-Za-z]/y;
+  let out = '';
+  let used = 0;
+  let sawAnsi = false;
+  let i = 0;
+  while (i < text.length) {
+    if (text[i] === ESC) {
+      csiSticky.lastIndex = i;
+      const match = csiSticky.exec(text);
+      if (match) {
+        out += match[0];
+        sawAnsi = true;
+        i = csiSticky.lastIndex;
+        continue;
+      }
+    }
+    const cp = text.codePointAt(i) ?? 0;
+    const ch = String.fromCodePoint(cp);
+    const w = codePointWidth(cp);
+    if (used + w > limit) break;
+    out += ch;
+    used += w;
+    i += ch.length;
+  }
+  if (useEllipsis) out += ellipsis;
+  if (sawAnsi) out += STYLE.reset;
+  return out;
+}
+
+/** Fit a (possibly ANSI-styled) string to exact `width` columns by truncating if wider and padding if shorter. */
+export function fitAnsi(text: string, width: number, ellipsis = '...'): string {
+  if (width <= 0) return '';
+  const clipped = truncateAnsi(text, width, ellipsis);
+  const w = displayWidth(clipped);
+  return w < width ? clipped + ' '.repeat(width - w) : clipped;
 }
 
 /** Pad a (possibly ANSI-styled) string on the right to exact visual width. */

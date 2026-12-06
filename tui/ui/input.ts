@@ -19,6 +19,7 @@ export type KeyName =
   | 'ctrl-u'
   | 'ctrl-a'
   | 'ctrl-e'
+  | 'ctrl-l'
   | 'ctrl-r'
   | 'space'
   | 'char';
@@ -171,6 +172,11 @@ export class TerminalInputParser {
       }
       if (code === 5) {
         events.push({ type: 'key', name: 'ctrl-e' });
+        i += 1;
+        continue;
+      }
+      if (code === 12) {
+        events.push({ type: 'key', name: 'ctrl-l' });
         i += 1;
         continue;
       }

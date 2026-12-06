@@ -137,7 +137,7 @@ export function getDirectoryGuide(platform: PlatformKind = normalizePlatform()):
       ],
       notes: [
         '可直接输入 Antigravity.app 或 Contents/Resources 路径（支持将 .app 拖入终端窗口）。',
-        '推荐使用“克隆并本地重签名”模式，原版 /Applications/Antigravity.app 不会被修改，避免破坏官方代码签名。',
+        '推荐使用「克隆并本地重签名」模式，原版 /Applications/Antigravity.app 不会被修改，避免破坏官方代码签名。',
         '如果目录内为 Contents/Resources/app/out/ 而没有 app.asar，说明这是 Antigravity IDE，不适用独立桌面版补丁。',
       ],
     };

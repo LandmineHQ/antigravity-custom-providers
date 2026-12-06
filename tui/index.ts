@@ -133,7 +133,7 @@ export function formatHelpText(): string {
   const meta = getEmbeddedPayloadMeta();
   const guide = getDirectoryGuide(normalizePlatform());
   return [
-    `Antigravity Custom Model Enabler — 跨平台安装与数据管理工具 v${meta.addonVersion}`,
+    `Antigravity Custom Model Enabler - 跨平台安装与数据管理工具 v${meta.addonVersion}`,
     '',
     '直接双击或在终端运行（不带参数）即可进入交互式可点击 TUI 界面。',
     '',
@@ -153,7 +153,7 @@ export function formatHelpText(): string {
     '  --help / -h                    显示此帮助信息',
     '',
     `${guide.title}：`,
-    ...guide.expectedFiles.map((f) => `  • ${f}`),
+    ...guide.expectedFiles.map((f) => `  - ${f}`),
   ].join('\n');
 }
 
@@ -214,7 +214,7 @@ export async function runMain(argv: string[] = process.argv.slice(2)): Promise<n
     } else {
       for (const item of list) {
         console.log(
-          `[${item.kind}] ${item.rootPath} (v${item.version || '?'}) · ${formatPatchStateLabel(item.patchState)} · ${formatBinaryModeLabel(item.binaryMode)}`,
+          `[${item.kind}] ${item.rootPath} (v${item.version || '?'}) | ${formatPatchStateLabel(item.patchState)} | ${formatBinaryModeLabel(item.binaryMode)}`,
         );
         if (item.error) console.log(`  错误: ${item.error}`);
       }

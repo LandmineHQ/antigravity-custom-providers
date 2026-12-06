@@ -3,9 +3,10 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import * as asar from '@electron/asar';
-import { displayWidth, stripAnsi, truncatePlain, wrapText } from '../../tui/ui/ansi';
+import { displayWidth, fitAnsi, paint, stripAnsi, STYLE, TERM, truncateAnsi, truncatePlain, wrapText } from '../../tui/ui/ansi';
 import { TerminalInputParser } from '../../tui/ui/input';
-import { AntigravityTuiApp } from '../../tui/ui/app';
+import { ScreenFlusher, shouldUseAsciiBorders } from '../../tui/ui/screen';
+import { AntigravityTuiApp, type TabId } from '../../tui/ui/app';
 import { REQUIRED_BUILD_FILES } from '../../scripts/deploy.mjs';
 import { vendorBinary } from './fixtures/native-frontend';
 
@@ -70,12 +71,107 @@ afterEach(() => {
 });
 
 describe('tui/ui utilities and input parser', () => {
-  it('computes CJK display widths, truncation, and wrapping accurately', () => {
+  it('computes CJK display widths, ANSI-safe truncation, fitting, and wrapping accurately', () => {
     expect(displayWidth('abc')).toBe(3);
     expect(displayWidth('安装目录')).toBe(8);
     expect(displayWidth('\x1b[32m安装\x1b[0mOK')).toBe(6);
-    expect(truncatePlain('安装目录测试文件', 7)).toBe('安装目…');
+    expect(truncatePlain('安装目录测试文件', 7)).toBe('安装...');
+    expect(truncatePlain('安装目录测试文件', 7, '…')).toBe('安装目…');
     expect(wrapText('安装目录测试说明文本', 8)).toEqual(['安装目录', '测试说明', '文本']);
+
+    const styled = paint('安装目录测试文件', STYLE.bold, STYLE.fg.brightCyan);
+    const clipped = truncateAnsi(styled, 7);
+    expect(displayWidth(clipped)).toBeLessThanOrEqual(7);
+    expect(stripAnsi(clipped)).toBe('安装...');
+    expect(clipped.endsWith(STYLE.reset)).toBe(true);
+
+    const fittedLong = fitAnsi(styled, 8);
+    expect(displayWidth(fittedLong)).toBe(8);
+    const fittedShort = fitAnsi(paint('目录', STYLE.fg.green), 8);
+    expect(displayWidth(fittedShort)).toBe(8);
+    expect(stripAnsi(fittedShort)).toBe('目录    ');
+  });
+
+  it('never overflows terminal width or emits CP936-ambiguous symbols across all tabs and sizes', async () => {
+    const root = makeTempDir();
+    const fx = await createAppFixture(root);
+    const dataDir = path.join(root, 'data');
+    fs.mkdirSync(dataDir, { recursive: true });
+
+    // Classic Windows ConHost (no WT_SESSION/TERM_PROGRAM/TERM) uses pure ASCII borders
+    expect(shouldUseAsciiBorders('win32', {})).toBe(true);
+    expect(shouldUseAsciiBorders('win32', { WT_SESSION: '1' })).toBe(false);
+    expect(shouldUseAsciiBorders('darwin', {})).toBe(false);
+    expect(shouldUseAsciiBorders('linux', {})).toBe(false);
+
+    const app = new AntigravityTuiApp({
+      platform: 'win32',
+      env: {},
+      home: root,
+      cwd: root,
+      initialResources: fx.resources,
+      initialDataDir: dataDir,
+      stateHome: fx.stateHome,
+      payloadOverrides: { distDir: fx.dist },
+    });
+
+    // Simulate CP936 / East Asian Ambiguous = 2 width calculation for strict verification
+    const cp936Ambiguous = new Set([
+      0x00b7, 0x2014, 0x201c, 0x201d, 0x2022, 0x2026, 0x2139, 0x2190, 0x2191, 0x2192, 0x2193,
+      0x2460, 0x2461, 0x2462, 0x2463, 0x2500, 0x2502, 0x250c, 0x2510, 0x2514, 0x2518, 0x256d,
+      0x256e, 0x256f, 0x2570, 0x258f, 0x25cb, 0x25cf, 0x26a0,
+    ]);
+    const cp936Width = (line: string): number => {
+      let w = 0;
+      for (const ch of stripAnsi(line)) {
+        const cp = ch.codePointAt(0) ?? 0;
+        w += cp936Ambiguous.has(cp) ? 2 : displayWidth(ch);
+      }
+      return w;
+    };
+
+    const tabs: TabId[] = ['detect', 'install', 'uninstall', 'data', 'doctor'];
+    const sizes: [number, number][] = [
+      [60, 20],
+      [80, 24],
+      [126, 29],
+    ];
+    for (const [w, h] of sizes) {
+      for (const tab of tabs) {
+        app.switchTab(tab);
+        const frame = app.render(w, h);
+        expect(frame.fullClear).toBe(true);
+        expect(frame.lines).toHaveLength(h);
+        for (let i = 0; i < frame.lines.length; i++) {
+          const maxCols = i === h - 1 ? w - 1 : w;
+          const plain = stripAnsi(frame.lines[i]);
+          for (const ch of plain) {
+            expect(cp936Ambiguous.has(ch.codePointAt(0) ?? 0), `Unexpected ambiguous char "${ch}" on ${tab} row ${i + 1}`).toBe(false);
+          }
+          expect(displayWidth(frame.lines[i]), `${tab} ${w}x${h} row ${i + 1}`).toBeLessThanOrEqual(maxCols);
+          expect(cp936Width(frame.lines[i]), `CP936 ${tab} ${w}x${h} row ${i + 1}`).toBeLessThanOrEqual(maxCols);
+        }
+        // Bottom row exit button must remain clickable inside [1, w - 1]
+        const exitHit = frame.hitRegions.find((r) => r.id === 'btn:footer-exit');
+        expect(exitHit).toBeDefined();
+        expect(exitHit!.x2).toBeLessThanOrEqual(w - 1);
+      }
+    }
+
+    // Verify ScreenFlusher disables auto-wrap, resets SGR before clearLine, and clears cleanly on fullClear
+    const flusher = new ScreenFlusher();
+    const chunks: string[] = [];
+    const f1 = app.render(80, 24);
+    flusher.flush((c) => chunks.push(c), f1);
+    expect(chunks[0]).toContain(TERM.wrapOff);
+    expect(chunks[0]).toContain(`${STYLE.reset}${TERM.clearLine}`);
+    expect(chunks[0]).toContain(`${STYLE.reset}${TERM.wrapOff}${TERM.clear}`);
+
+    chunks.length = 0;
+    app.switchTab('detect');
+    const f2 = app.render(80, 24);
+    flusher.flush((c) => chunks.push(c), f2);
+    expect(chunks[0]).toContain(`${STYLE.reset}${TERM.wrapOff}${TERM.clear}`);
   });
 
   it('parses SGR mouse clicks, scroll wheel, keyboard keys, Chinese text, and bracketed paste', () => {
