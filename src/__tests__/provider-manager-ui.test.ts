@@ -268,6 +268,31 @@ describe('transport-neutral embedded provider manager', () => {
     expect(selector.isConnected).toBe(true);
   });
 
+  it('keeps expanded clean drafts registered after a same-revision reload or in-place mapping save', async () => {
+    await mounted();
+    // Host echoes the same revision before the user types into the already-open card.
+    await controller!.reload();
+    set('provider-display-name', 'Typed after same-revision echo');
+    state.config!.providers.daily.displayName = 'Saved by another client';
+    state.revision = 'external-1';
+    await controller!.reload();
+    expect(field('provider-display-name').value).toBe('Typed after same-revision echo');
+    expect(root.querySelector('[data-draft-status]')?.textContent).toContain('未保存');
+
+    // Discard and verify the same invariant after an in-place mapping mutation.
+    click('cancel-provider');
+    expect(field('provider-display-name').value).toBe('Saved by another client');
+    const selector = field<HTMLSelectElement>('default-target');
+    const value = [...selector.options].find((option) => option.textContent!.includes('Saved by another client') && option.textContent!.endsWith('/ max'))!.value;
+    set('default-target', value); await saved('set-default');
+    set('provider-display-name', 'Typed after in-place mapping');
+    state.config!.providers.daily.displayName = 'Saved externally again';
+    state.revision = 'external-2';
+    await controller!.reload();
+    expect(field('provider-display-name').value).toBe('Typed after in-place mapping');
+    expect(root.querySelector('[data-draft-status]')?.textContent).toContain('未保存');
+  });
+
   it('updates only the routing card when a rule is removed', async () => {
     await mounted();
     const toolbar = root.querySelector('.pm-toolbar'), list = root.querySelector('.pm-provider-list');

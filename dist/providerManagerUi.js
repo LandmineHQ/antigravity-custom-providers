@@ -241,14 +241,16 @@ function mountProviderManager(root, invoke, options = {}) {
         drafts.set(recordId, result);
         return result;
     }
-    function adopt(next) {
+    function adopt(next, pruneCleanDrafts = true) {
         state = copy(next);
-        // Unchanged cards follow new server state. Dirty cards keep their original merge base and all input.
-        for (const [id, draft] of drafts)
-            if (!draft.dirty)
-                drafts.delete(id);
-        if (active && !drafts.has(active) && !Object.values(state.config?.providers || {}).some((provider) => provider.recordId === active))
-            active = null;
+        // Unchanged cards follow new server state when re-rendering; in-place updates keep drafts bound to live inputs.
+        if (pruneCleanDrafts) {
+            for (const [id, draft] of drafts)
+                if (!draft.dirty)
+                    drafts.delete(id);
+            if (active && !drafts.has(active) && !Object.values(state.config?.providers || {}).some((provider) => provider.recordId === active))
+                active = null;
+        }
     }
     /** A host echo of a revision this page already applied must not rebuild the DOM. */
     function sameState(left, right) {
@@ -267,10 +269,8 @@ function mountProviderManager(root, invoke, options = {}) {
             const next = await call('get');
             if (disposed || version !== request)
                 return;
-            if (!error && sameState(state, next)) {
-                adopt(next);
+            if (!error && sameState(state, next))
                 return;
-            }
             adopt(next);
             error = '';
             render();
@@ -365,7 +365,7 @@ function mountProviderManager(root, invoke, options = {}) {
             const next = result?.config && result?.mode ? result : await call('get');
             if (disposed)
                 return false;
-            adopt(next);
+            adopt(next, false);
             info = '已保存';
             if (source instanceof HTMLSelectElement)
                 source.dataset.committed = source.value;
