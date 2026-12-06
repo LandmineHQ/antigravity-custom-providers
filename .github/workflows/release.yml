@@ -1,0 +1,370 @@
+name: Release
+
+# 构建并发布「多平台单文件 TUI 二进制」到 GitHub Release（不推送 GHCR，不输出 SHA256 清单）。
+# 支持两种触发方式：
+#   1. 推送 v* 标签（如 v2.0.1）自动发布；
+#   2. 手动 workflow_dispatch 指定 version / prerelease / draft。
+# 全部目标在对应架构的 GitHub-hosted runner 上原生构建：
+#   windows-latest (x64) / ubuntu-latest (x64) / ubuntu-24.04-arm (arm64) /
+#   macos-15-intel (x64) / macos-15 (arm64)。
+# 注意：macos-13 / macos-14 已从 GitHub Actions 下线，不要使用。
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      version:
+        description: 'Release tag/version（如 v2.0.1）'
+        required: true
+        type: string
+      prerelease:
+        description: '标记为 pre-release（不会进入 /releases/latest）'
+        required: false
+        default: false
+        type: boolean
+      draft:
+        description: '创建为 draft（发布前可人工检查；draft 不进入 /releases/latest）'
+        required: false
+        default: false
+        type: boolean
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  build:
+    name: build-${{ matrix.name }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: windows-x64
+            os: windows-latest
+            target: bun-windows-x64
+            dir: windows-x64
+            binary: release/windows-x64/antigravity-add-model.exe
+            asset: antigravity-add-model-windows-x64.zip
+          - name: linux-x64
+            os: ubuntu-latest
+            target: bun-linux-x64
+            dir: linux-x64
+            binary: release/linux-x64/antigravity-add-model
+            asset: antigravity-add-model-linux-x64.tar.gz
+          - name: linux-x64-musl
+            os: ubuntu-latest
+            target: bun-linux-x64-musl
+            dir: linux-x64-musl
+            binary: release/linux-x64-musl/antigravity-add-model
+            asset: antigravity-add-model-linux-x64-musl.tar.gz
+            skip_runtime_smoke: true
+          - name: linux-arm64
+            os: ubuntu-24.04-arm
+            target: bun-linux-arm64
+            dir: linux-arm64
+            binary: release/linux-arm64/antigravity-add-model
+            asset: antigravity-add-model-linux-arm64.tar.gz
+          - name: linux-arm64-musl
+            os: ubuntu-24.04-arm
+            target: bun-linux-arm64-musl
+            dir: linux-arm64-musl
+            binary: release/linux-arm64-musl/antigravity-add-model
+            asset: antigravity-add-model-linux-arm64-musl.tar.gz
+            skip_runtime_smoke: true
+          - name: darwin-x64
+            os: macos-15-intel
+            target: bun-darwin-x64
+            dir: darwin-x64
+            binary: release/darwin-x64/antigravity-add-model
+            asset: antigravity-add-model-darwin-x64.tar.gz
+          - name: darwin-arm64
+            os: macos-15
+            target: bun-darwin-arm64
+            dir: darwin-arm64
+            binary: release/darwin-arm64/antigravity-add-model
+            asset: antigravity-add-model-darwin-arm64.tar.gz
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: npm
+
+      - name: Setup Bun
+        uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: '1.4.4'
+
+      - name: Show toolchain versions
+        shell: bash
+        run: |
+          node --version
+          npm --version
+          bun --version
+
+      - name: Install locked dependencies
+        run: npm ci --ignore-scripts
+
+      - name: Build addon TypeScript (dist/)
+        run: npm run build
+
+      - name: Verify compiled dist matches source
+        run: git diff --exit-code -- dist
+
+      - name: Typecheck TUI source
+        run: npx tsc -p tui/tsconfig.json
+
+      - name: Compile binary (${{ matrix.target }})
+        run: node scripts/build-tui.mjs --skip-dist-build --target=${{ matrix.target }}
+
+      - name: Check binary (size + magic)
+        id: check_binary
+        shell: bash
+        run: |
+          INFO=$(node -e "const fs=require('node:fs');const f=process.argv[1];const b=fs.readFileSync(f);console.log(b.length + ' ' + b.subarray(0,4).toString('hex'));" "${{ matrix.binary }}")
+          BYTES=$(echo "$INFO" | awk '{print $1}')
+          MAGIC=$(echo "$INFO" | awk '{print $2}')
+          echo "${{ matrix.binary }}: ${BYTES} bytes, magic=${MAGIC}"
+          echo "magic=${MAGIC}" >> "$GITHUB_OUTPUT"
+          echo "size=$(du -h "${{ matrix.binary }}" | cut -f1)" >> "$GITHUB_OUTPUT"
+
+      - name: Smoke test binary (native platform only)
+        id: smoke
+        if: ${{ !matrix.skip_runtime_smoke }}
+        shell: bash
+        run: node scripts/verify-tui-binary.mjs --exe "${{ matrix.binary }}" --timeout 90000
+
+      - name: Package (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          Compress-Archive -Path "release/${{ matrix.dir }}/antigravity-add-model.exe", "release/${{ matrix.dir }}/RUN-README.txt" `
+            -DestinationPath "${{ matrix.asset }}" -Force
+          Get-Item "${{ matrix.asset }}" | Select-Object Name, Length
+
+      - name: Package (Linux / macOS)
+        if: runner.os != 'Windows'
+        shell: bash
+        run: |
+          tar -C "release/${{ matrix.dir }}" -czf "${{ matrix.asset }}" antigravity-add-model RUN-README.txt
+          ls -lh "${{ matrix.asset }}"
+
+      - name: Upload package
+        uses: actions/upload-artifact@v4
+        with:
+          name: binary-${{ matrix.name }}
+          path: ${{ matrix.asset }}
+          if-no-files-found: error
+          retention-days: 7
+
+      - name: Build summary
+        if: always()
+        shell: bash
+        env:
+          TARGET: ${{ matrix.target }}
+          ASSET: ${{ matrix.asset }}
+          SIZE: ${{ steps.check_binary.outputs.size }}
+          MAGIC: ${{ steps.check_binary.outputs.magic }}
+          SKIP_SMOKE: ${{ matrix.skip_runtime_smoke }}
+          SMOKE_OUTCOME: ${{ steps.smoke.outcome }}
+        run: |
+          {
+            echo "### Release Binary: \`${TARGET}\`"
+            echo ""
+            echo "- asset: \`${ASSET}\`"
+            echo "- binary size: \`${SIZE:-n/a}\` (magic: \`${MAGIC:-n/a}\`)"
+            if [ "${SKIP_SMOKE}" = "true" ]; then
+              echo "- runtime smoke: skipped (musl target on glibc runner)"
+            else
+              echo "- runtime smoke: \`${SMOKE_OUTCOME}\` (\`scripts/verify-tui-binary.mjs\`)"
+            fi
+          } >> "$GITHUB_STEP_SUMMARY"
+
+  release:
+    name: Create / update GitHub Release
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Download all packages
+        uses: actions/download-artifact@v4
+        with:
+          pattern: binary-*
+          merge-multiple: true
+          path: assets
+
+      - name: Resolve and validate release inputs
+        id: meta
+        shell: bash
+        env:
+          INPUT_VERSION: ${{ inputs.version }}
+          INPUT_PRERELEASE: ${{ inputs.prerelease }}
+          INPUT_DRAFT: ${{ inputs.draft }}
+        run: |
+          set -euo pipefail
+          if [ "${GITHUB_EVENT_NAME}" = "workflow_dispatch" ]; then
+            VERSION="${INPUT_VERSION}"
+            PRERELEASE="${INPUT_PRERELEASE:-false}"
+            DRAFT="${INPUT_DRAFT:-false}"
+          else
+            VERSION="${GITHUB_REF_NAME}"
+            if [[ "$VERSION" == *-* ]]; then
+              PRERELEASE="true"
+            else
+              PRERELEASE="false"
+            fi
+            DRAFT="false"
+          fi
+
+          if [[ ! "$VERSION" =~ ^[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}$ ]]; then
+            echo "::error::invalid version '${VERSION}'"
+            exit 1
+          fi
+          test -n "$(ls -A assets)" || { echo "::error::no assets built"; exit 1; }
+          ls -lh assets
+
+          echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
+          echo "prerelease=${PRERELEASE}" >> "$GITHUB_OUTPUT"
+          echo "draft=${DRAFT}" >> "$GITHUB_OUTPUT"
+
+      - name: Generate release body (download table and install guide)
+        shell: bash
+        env:
+          VERSION: ${{ steps.meta.outputs.version }}
+        run: |
+          set -euo pipefail
+          BASE="https://github.com/${GITHUB_REPOSITORY}/releases/download/${VERSION}"
+          cat > release-body.md <<EOF
+          ## 下载 / Downloads
+
+          请根据你的操作系统与 CPU 架构选择对应压缩包。每个压缩包均包含独立可执行文件（\`antigravity-add-model\` / \`antigravity-add-model.exe\`，已内置补丁包与 YAML 运行时，无需安装 Node.js）以及 \`RUN-README.txt\`。
+
+          | 平台 / Platform | 下载链接 / Download |
+          | --- | --- |
+          | Windows x64 | [antigravity-add-model-windows-x64.zip](${BASE}/antigravity-add-model-windows-x64.zip) |
+          | Linux x64 (glibc: Debian/Ubuntu) | [antigravity-add-model-linux-x64.tar.gz](${BASE}/antigravity-add-model-linux-x64.tar.gz) |
+          | Linux x64 (musl: Alpine) | [antigravity-add-model-linux-x64-musl.tar.gz](${BASE}/antigravity-add-model-linux-x64-musl.tar.gz) |
+          | Linux arm64 (glibc) | [antigravity-add-model-linux-arm64.tar.gz](${BASE}/antigravity-add-model-linux-arm64.tar.gz) |
+          | Linux arm64 (musl: Alpine) | [antigravity-add-model-linux-arm64-musl.tar.gz](${BASE}/antigravity-add-model-linux-arm64-musl.tar.gz) |
+          | macOS Intel (x64) | [antigravity-add-model-darwin-x64.tar.gz](${BASE}/antigravity-add-model-darwin-x64.tar.gz) |
+          | macOS Apple Silicon (arm64) | [antigravity-add-model-darwin-arm64.tar.gz](${BASE}/antigravity-add-model-darwin-arm64.tar.gz) |
+
+          ## 安装与使用说明 / Quick Start
+
+          - **Windows**：解压 zip 后直接双击 \`antigravity-add-model.exe\`（或在 Windows Terminal / PowerShell 中运行）。
+          - **macOS**：执行 \`tar -xzf antigravity-add-model-darwin-*.tar.gz && chmod +x antigravity-add-model && ./antigravity-add-model\`。如遇 Gatekeeper 隔离提示，先执行 \`xattr -dr com.apple.quarantine ./antigravity-add-model\`。
+          - **Linux**：执行 \`tar -xzf antigravity-add-model-linux-*.tar.gz && chmod +x antigravity-add-model && ./antigravity-add-model\`（若 Antigravity 位于 \`/opt\` 或 \`/usr/lib\`，请使用有写权限的账户）。
+
+          ### TUI 操作步骤（支持鼠标直接点击或键盘操作）
+
+          1. **关闭 Antigravity 客户端**（安装或卸载前请手动完全退出，本工具不会强制结束进程）。
+          2. **\`[1 目录检测]\`**：自动识别本机 Antigravity 独立桌面版目录；若未识别，可手动输入或直接拖入目录（界面内置各平台目录文件特征说明，并区分独立桌面版 \`resources/app.asar\` 与 IDE \`resources/app/out/\`）。
+          3. **\`[2 安装/更新]\`**：按向导依次点击 **安装前安全预检 → 确认并开始安装**（自动保留原版备份并在异常时回滚）。
+             - **Windows 可选项**：若原生模型选择器未显示自定义模型，可在向导中勾选修补 \`language_server.exe\`（需占用本地 \`50999\` 端口）。
+             - **macOS 推荐项**：默认推荐 **克隆到 \`~/Applications/Antigravity (add-model).app\` 并本地 Ad-hoc 重签名**，不改动官方原版 App，避免官方签名失效。
+          4. **重启 Antigravity**：打开 **Settings → Models & Usage → Custom Models** 添加或管理自定义模型。
+          5. **卸载与数据迁移**：
+             - **\`[3 卸载/还原]\`**：一键还原官方原版（或安全移除 macOS 克隆副本），保留 \`~/.gemini/antigravity\` 中的模型配置与凭据。
+             - **\`[4 数据导入导出]\`**：支持 \`providers.yaml\` 导出/导入（按 UUID 合并或覆盖，不含密钥）、完整可迁移数据包（\`.json\`，不含密钥）与本机备份恢复。
+             - **\`[5 环境诊断]\`**：只读检查安装、配置与本地代理健康状态，支持导出脱敏 JSON 报告。
+
+          > **提示**：二进制文件未经过商业代码签名，Windows SmartScreen / macOS Gatekeeper 可能会弹出未知发布者提示。
+          > 详细文档：[docs/tui.md](https://github.com/${GITHUB_REPOSITORY}/blob/main/docs/tui.md) · [README.md](https://github.com/${GITHUB_REPOSITORY}/blob/main/README.md)
+          EOF
+          cat release-body.md
+
+      - name: Create or update release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          VERSION: ${{ steps.meta.outputs.version }}
+          PRERELEASE: ${{ steps.meta.outputs.prerelease }}
+          DRAFT: ${{ steps.meta.outputs.draft }}
+        run: |
+          set -euxo pipefail
+          trap 'echo "::error::release publish failed"; gh api "repos/${GH_REPO}/releases/tags/${VERSION}" --jq "{url:.html_url,draft:.draft,assets:[.assets[].name]}" 2>/dev/null || true' ERR
+
+          release_exists=0
+          if gh api "repos/${GH_REPO}/releases/tags/${VERSION}" >/dev/null 2>&1; then
+            release_exists=1
+          else
+            # release-by-tag 对部分 draft 可能返回 404；再从 releases 列表按 tag_name 查找（含 draft）
+            existing_ids=$(gh api "repos/${GH_REPO}/releases?per_page=100" --paginate \
+              --jq ".[] | select(.tag_name == \"${VERSION}\") | .id" 2>/dev/null || true)
+            if [[ -n "$existing_ids" ]]; then
+              release_exists=1
+            fi
+          fi
+
+          if [[ "$release_exists" == "1" ]]; then
+            gh release upload "$VERSION" assets/* --clobber --repo "$GH_REPO"
+            gh release edit "$VERSION" --notes-file release-body.md --repo "$GH_REPO"
+            if [[ "$DRAFT" == "true" ]]; then
+              echo "::warning::release $VERSION already exists; --draft 仅对新建 release 生效，已发布 release 不能回退为 draft"
+            fi
+            echo "Release $VERSION already exists; assets and download table updated."
+          else
+            args=(--repo "$GH_REPO" --title "$VERSION" --notes-file release-body.md)
+            if git ls-remote --exit-code --tags origin "refs/tags/$VERSION" >/dev/null 2>&1; then
+              args+=(--verify-tag)
+            else
+              args+=(--target "$GITHUB_SHA")
+            fi
+            if [[ "$PRERELEASE" == "true" ]]; then
+              args+=(--prerelease)
+            fi
+            if [[ "$DRAFT" == "true" ]]; then
+              args+=(--draft)
+            fi
+            if ! gh release create "$VERSION" "${args[@]}" assets/*; then
+              echo "::warning::gh release create failed; retrying as existing release upload"
+              gh release upload "$VERSION" assets/* --clobber --repo "$GH_REPO"
+              gh release edit "$VERSION" --notes-file release-body.md --repo "$GH_REPO"
+            fi
+            echo "Release $VERSION created (draft=${DRAFT}, prerelease=${PRERELEASE})."
+          fi
+
+          gh api "repos/${GH_REPO}/releases/tags/${VERSION}" \
+            --jq '{url: .html_url, tag: .tag_name, draft: .draft, prerelease: .prerelease, assets: [.assets[].name]}' \
+            || echo "::warning::could not read final release state (release was created/updated above)"
+
+      - name: Summary
+        shell: bash
+        env:
+          VERSION: ${{ steps.meta.outputs.version }}
+          PRERELEASE: ${{ steps.meta.outputs.prerelease }}
+          DRAFT: ${{ steps.meta.outputs.draft }}
+        run: |
+          {
+            echo "### Release Published"
+            echo ""
+            echo "- release: \`${VERSION}\`"
+            echo "- commit: \`${GITHUB_SHA}\`"
+            echo "- page: https://github.com/${GITHUB_REPOSITORY}/releases/tag/${VERSION}"
+            echo "- prerelease: \`${PRERELEASE}\`"
+            echo "- draft: \`${DRAFT}\` (draft 需在 GitHub 上手动 Publish；publish 后才会出现在 \`/releases/latest\`)"
+            echo "- latest download page: https://github.com/${GITHUB_REPOSITORY}/releases/latest"
+            echo ""
+            echo "| Asset | Size |"
+            echo "| --- | --- |"
+            for f in assets/*; do
+              name=$(basename "$f")
+              size=$(du -h "$f" | cut -f1)
+              echo "| \`${name}\` | ${size} |"
+            done
+          } >> "$GITHUB_STEP_SUMMARY"

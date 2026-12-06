@@ -18,3 +18,8 @@ scratch/
 dist/__mocks__/
 dist/*.test.js
 dist/**/*.test.js
+
+# Bun TUI build staging and compiled cross-platform binaries
+tui/.build/
+release/
+.bun-cache/

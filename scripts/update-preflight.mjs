@@ -5,7 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
-import { pathToFileURL } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { resolveResources, inspectForUpdate, deploy } from './deploy.mjs';
 import { configureIde } from './ide.mjs';
 import { serviceCommand } from './desktop-service.mjs';
@@ -228,7 +228,11 @@ export async function updatePreflight(options, hooks = {}) {
   return report;
 }
 
-if (process.argv[1] && import.meta.url === pathToFileURL(path.resolve(process.argv[1])).href) {
+if (
+  process.argv[1] &&
+  path.basename(fileURLToPath(import.meta.url)) === 'update-preflight.mjs' &&
+  import.meta.url === pathToFileURL(path.resolve(process.argv[1])).href
+) {
   try {
     const options = parseUpdateArgs(process.argv.slice(2));
     const result = await updatePreflight(options);

@@ -252,6 +252,7 @@ Pull requests are welcome. For a reproducible bug, include the app type and vers
 | [Providers and model catalogs](docs/providers.md) | Presets, endpoints, discovery and account requirements. |
 | [Compatibility and recovery](docs/compatibility.md) | Supported layouts, updates, backups, the Windows endpoint patch and troubleshooting. |
 | [IDE setup](docs/ide.md) | Settings adapter, managed launch, browser manager and MCP delegation. |
+| [Standalone TUI installer](docs/tui.md) | Clickable cross-platform TUI, Bun single-file binary builds, uninstall/restore, and YAML/bundle data import & export. |
 | [VS Code extension](docs/vscode.md) | The environment-variable route and its limits. |
 | [Changelog](CHANGELOG.md) | Current changes and historical release notes. |
 | [Repository guide](AGENTS.md) | Architecture, invariants and contributor commands. |

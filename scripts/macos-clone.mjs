@@ -7,7 +7,7 @@ import path from 'node:path';
 import { createHash } from 'node:crypto';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
-import { pathToFileURL } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import * as asar from '@electron/asar';
 import { deploy, removeRestoreData, walk } from './deploy.mjs';
 
@@ -206,7 +206,11 @@ export function parseArgs(argv) {
   }
   return options;
 }
-if (process.argv[1] && import.meta.url === pathToFileURL(path.resolve(process.argv[1])).href) {
+if (
+  process.argv[1] &&
+  path.basename(fileURLToPath(import.meta.url)) === 'macos-clone.mjs' &&
+  import.meta.url === pathToFileURL(path.resolve(process.argv[1])).href
+) {
   try {
     const options = parseArgs(process.argv.slice(2));
     if (options.help)

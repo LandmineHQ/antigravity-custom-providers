@@ -531,7 +531,11 @@ export function parseIdeArgs(args) {
   }
   return options;
 }
-if (process.argv[1] && import.meta.url === pathToFileURL(path.resolve(process.argv[1])).href) {
+if (
+  process.argv[1] &&
+  path.basename(fileURLToPath(import.meta.url)) === 'ide.mjs' &&
+  import.meta.url === pathToFileURL(path.resolve(process.argv[1])).href
+) {
   try {
     const options = parseIdeArgs(process.argv.slice(2));
     const result = options.action === 'launch' ? await launchIde(options) : configureIde(options);

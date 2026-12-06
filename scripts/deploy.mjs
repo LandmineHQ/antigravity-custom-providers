@@ -418,7 +418,7 @@ export function preflight(options = {}) {
       vendorFiles = locations(verifyBackup(state));
       info = inspectArchive(vendorFiles.archive);
     }
-    runtimeDependencies = planRuntimeDependencies();
+    runtimeDependencies = planRuntimeDependencies(options.yamlRoot);
     runtimePatch = planRuntimePatch(
       (name) => extractFile(vendorFiles.archive, name),
       (name) => fs.readFileSync(path.join(dist, name)),
@@ -781,7 +781,11 @@ export function parseArgs(argv) {
     fail('USAGE', '--check/--restore and --restore/--patch-language-server cannot be combined.');
   return options;
 }
-if (process.argv[1] && import.meta.url === pathToFileURL(path.resolve(process.argv[1])).href) {
+if (
+  process.argv[1] &&
+  path.basename(fileURLToPath(import.meta.url)) === 'deploy.mjs' &&
+  import.meta.url === pathToFileURL(path.resolve(process.argv[1])).href
+) {
   try {
     const options = parseArgs(process.argv.slice(2));
     if (options.help)

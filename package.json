@@ -40,6 +40,9 @@
     "workers-ai:setup": "node scripts/workers-ai.mjs",
     "patch:check": "node scripts/deploy.mjs --check",
     "patch:restore": "node scripts/deploy.mjs --restore",
+    "tui": "bun run tui/index.ts",
+    "build:tui": "node scripts/build-tui.mjs",
+    "build:tui:all": "node scripts/build-tui.mjs --all",
     "test:integration": "node scripts/integration-smoke.mjs"
   },
   "dependencies": {

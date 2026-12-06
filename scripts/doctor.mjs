@@ -81,7 +81,11 @@ export async function diagnose(options = {}) {
   return { healthy: !checks.some(check => check.status === 'error'), checks };
 }
 
-if (process.argv[1] && import.meta.url === pathToFileURL(path.resolve(process.argv[1])).href) {
+if (
+  process.argv[1] &&
+  path.basename(fileURLToPath(import.meta.url)) === 'doctor.mjs' &&
+  import.meta.url === pathToFileURL(path.resolve(process.argv[1])).href
+) {
   const options = {};
   const names = { '--resources': 'resources', '--models': 'models', '--proxy-url': 'proxyUrl' };
   let jsonOutput = false;

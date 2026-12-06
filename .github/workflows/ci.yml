@@ -1,8 +1,15 @@
 name: CI
 
+# 所有分支、PR 及手动触发均可运行完整离线测试与 7 平台单文件二进制构建验证。
+# 多平台二进制在对应架构的 GitHub-hosted runner 上原生构建（不做跨 OS/跨架构编译）：
+#   windows-latest (x64) / ubuntu-latest (x64) / ubuntu-24.04-arm (arm64) /
+#   macos-15-intel (x64) / macos-15 (arm64)。
+# 注意：macos-13 / macos-14 已从 GitHub Actions 下线，不要使用。
+# musl 变体在对应架构的 glibc runner 上构建，无法在 glibc 宿主机运行，故跳过冒烟测试。
 on:
   push:
-    branches: [main]
+    branches:
+      - '**'
   pull_request:
   workflow_dispatch:
 
@@ -10,36 +17,264 @@ permissions:
   contents: read
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.ref }}
+  group: ci-${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:
   test:
-    name: build and test on ${{ matrix.os }}
+    name: test-${{ matrix.os }}
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 15
+    timeout-minutes: 20
     strategy:
       fail-fast: false
       matrix:
         os: [ubuntu-latest, macos-latest, windows-latest]
+
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Checkout
+        uses: actions/checkout@v4
         with:
           persist-credentials: false
-      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
         with:
           node-version: '24'
           cache: npm
-      - run: npm ci --ignore-scripts
-      - run: npm run build
-      - run: node --check scripts/deploy.mjs
+
+      - name: Install locked dependencies
+        run: npm ci --ignore-scripts
+
+      - name: Build addon TypeScript (dist/)
+        id: build
+        run: npm run build
+
+      - name: Typecheck TUI source
+        id: tui_typecheck
+        run: npx tsc -p tui/tsconfig.json
+
+      - name: Check operational script syntax
+        id: syntax
+        shell: bash
+        run: |
+          node --check scripts/deploy.mjs
+          node --check scripts/macos-clone.mjs
+          node --check scripts/update-preflight.mjs
+          node --check scripts/doctor.mjs
+          node --check scripts/build-tui.mjs
+          node --check scripts/verify-tui-binary.mjs
+
       - name: Unit and fixture deployment tests
+        id: unit_test
         env:
           HTTP_PROXY: http://127.0.0.1:9
           HTTPS_PROXY: http://127.0.0.1:9
           NO_PROXY: 127.0.0.1,localhost
-        run: npm test
-      - run: npm run lint
-      - run: npm run test:integration
+        run: npx vitest run --maxWorkers=2
+
+      - name: Lint source
+        id: lint
+        run: npm run lint
+
+      - name: Integration smoke test
+        id: integration
+        run: npm run test:integration
+
       - name: Compiled files must match source
+        id: dist_check
         run: git diff --exit-code -- dist
+
+      - name: Test summary
+        if: always()
+        shell: bash
+        env:
+          OS_NAME: ${{ matrix.os }}
+          BUILD_OUTCOME: ${{ steps.build.outcome }}
+          TUI_TSC_OUTCOME: ${{ steps.tui_typecheck.outcome }}
+          SYNTAX_OUTCOME: ${{ steps.syntax.outcome }}
+          UNIT_OUTCOME: ${{ steps.unit_test.outcome }}
+          LINT_OUTCOME: ${{ steps.lint.outcome }}
+          INTEGRATION_OUTCOME: ${{ steps.integration.outcome }}
+          DIST_OUTCOME: ${{ steps.dist_check.outcome }}
+        run: |
+          {
+            echo "### Test & Lint: \`${OS_NAME}\`"
+            echo ""
+            echo "- commit: \`${GITHUB_SHA}\`"
+            echo "- node: \`$(node --version)\`"
+            echo ""
+            echo "| Check | Outcome |"
+            echo "| --- | --- |"
+            echo "| Addon build (\`npm run build\`) | \`${BUILD_OUTCOME}\` |"
+            echo "| TUI typecheck (\`tui/tsconfig.json\`) | \`${TUI_TSC_OUTCOME}\` |"
+            echo "| Script syntax (\`node --check\`) | \`${SYNTAX_OUTCOME}\` |"
+            echo "| Unit & fixture tests (\`vitest\`) | \`${UNIT_OUTCOME}\` |"
+            echo "| Lint (\`npm run lint\`) | \`${LINT_OUTCOME}\` |"
+            echo "| Integration smoke (\`test:integration\`) | \`${INTEGRATION_OUTCOME}\` |"
+            echo "| \`dist/\` clean diff | \`${DIST_OUTCOME}\` |"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+  build-binaries:
+    name: build-${{ matrix.name }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: windows-x64
+            os: windows-latest
+            target: bun-windows-x64
+            artifact: antigravity-add-model-windows-x64
+            binary: release/windows-x64/antigravity-add-model.exe
+          - name: linux-x64
+            os: ubuntu-latest
+            target: bun-linux-x64
+            artifact: antigravity-add-model-linux-x64
+            binary: release/linux-x64/antigravity-add-model
+          - name: linux-x64-musl
+            os: ubuntu-latest
+            target: bun-linux-x64-musl
+            artifact: antigravity-add-model-linux-x64-musl
+            binary: release/linux-x64-musl/antigravity-add-model
+            skip_runtime_smoke: true
+          - name: linux-arm64
+            os: ubuntu-24.04-arm
+            target: bun-linux-arm64
+            artifact: antigravity-add-model-linux-arm64
+            binary: release/linux-arm64/antigravity-add-model
+          - name: linux-arm64-musl
+            os: ubuntu-24.04-arm
+            target: bun-linux-arm64-musl
+            artifact: antigravity-add-model-linux-arm64-musl
+            binary: release/linux-arm64-musl/antigravity-add-model
+            skip_runtime_smoke: true
+          - name: darwin-x64
+            os: macos-15-intel
+            target: bun-darwin-x64
+            artifact: antigravity-add-model-darwin-x64
+            binary: release/darwin-x64/antigravity-add-model
+          - name: darwin-arm64
+            os: macos-15
+            target: bun-darwin-arm64
+            artifact: antigravity-add-model-darwin-arm64
+            binary: release/darwin-arm64/antigravity-add-model
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: npm
+
+      - name: Setup Bun
+        uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: '1.4.4'
+
+      - name: Show toolchain versions
+        shell: bash
+        run: |
+          node --version
+          npm --version
+          bun --version
+
+      - name: Install locked dependencies
+        run: npm ci --ignore-scripts
+
+      - name: Build addon TypeScript (dist/)
+        run: npm run build
+
+      - name: Compile binary (${{ matrix.target }})
+        run: node scripts/build-tui.mjs --skip-dist-build --target=${{ matrix.target }}
+
+      - name: Check binary (size + magic)
+        id: check_binary
+        shell: bash
+        run: |
+          INFO=$(node -e "const fs=require('node:fs');const f=process.argv[1];const b=fs.readFileSync(f);console.log(b.length + ' ' + b.subarray(0,4).toString('hex'));" "${{ matrix.binary }}")
+          BYTES=$(echo "$INFO" | awk '{print $1}')
+          MAGIC=$(echo "$INFO" | awk '{print $2}')
+          echo "${{ matrix.binary }}: ${BYTES} bytes, magic=${MAGIC}"
+          echo "magic=${MAGIC}" >> "$GITHUB_OUTPUT"
+          echo "size=$(du -h "${{ matrix.binary }}" | cut -f1)" >> "$GITHUB_OUTPUT"
+
+      - name: Smoke test binary (native platform only)
+        id: smoke
+        if: ${{ !matrix.skip_runtime_smoke }}
+        shell: bash
+        run: node scripts/verify-tui-binary.mjs --exe "${{ matrix.binary }}" --timeout 90000
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.artifact }}
+          path: |
+            ${{ matrix.binary }}
+            release/${{ matrix.name }}/RUN-README.txt
+          if-no-files-found: error
+          retention-days: 30
+
+      - name: Build summary
+        if: always()
+        shell: bash
+        env:
+          TARGET: ${{ matrix.target }}
+          ARTIFACT: ${{ matrix.artifact }}
+          BINARY: ${{ matrix.binary }}
+          MAGIC: ${{ steps.check_binary.outputs.magic }}
+          SIZE: ${{ steps.check_binary.outputs.size }}
+          SKIP_SMOKE: ${{ matrix.skip_runtime_smoke }}
+          SMOKE_OUTCOME: ${{ steps.smoke.outcome }}
+        run: |
+          {
+            echo "### Binary: \`${TARGET}\`"
+            echo ""
+            echo "- commit: \`${GITHUB_SHA}\`"
+            echo "- artifact: \`${ARTIFACT}\`"
+            echo "- binary: \`${BINARY}\`"
+            echo "- size: \`${SIZE:-n/a}\` (magic: \`${MAGIC:-n/a}\`)"
+            if [ "${SKIP_SMOKE}" = "true" ]; then
+              echo "- runtime smoke: skipped (musl target on glibc runner; verify on target distro)"
+            else
+              echo "- runtime smoke: \`${SMOKE_OUTCOME}\` (\`scripts/verify-tui-binary.mjs\`)"
+            fi
+          } >> "$GITHUB_STEP_SUMMARY"
+
+  summary:
+    name: CI Summary
+    needs: [test, build-binaries]
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Write overall CI summary
+        shell: bash
+        env:
+          TEST_RESULT: ${{ needs.test.result }}
+          BINARIES_RESULT: ${{ needs.build-binaries.result }}
+        run: |
+          {
+            echo "## CI Pipeline Summary"
+            echo ""
+            echo "- event: \`${GITHUB_EVENT_NAME}\`"
+            echo "- ref: \`${GITHUB_REF}\`"
+            echo "- commit: \`${GITHUB_SHA}\`"
+            echo ""
+            echo "| Stage | Status |"
+            echo "| --- | --- |"
+            echo "| Unit / Fixture / Lint / Integration (Ubuntu / macOS / Windows) | \`${TEST_RESULT}\` |"
+            echo "| Standalone TUI Binaries (7 native targets) | \`${BINARIES_RESULT}\` |"
+            echo ""
+            echo "> Compiled single-file binaries are attached as workflow artifacts (retained for 30 days)."
+          } >> "$GITHUB_STEP_SUMMARY"
+
+          if [ "${TEST_RESULT}" != "success" ] || [ "${BINARIES_RESULT}" != "success" ]; then
+            echo "::error::CI failed (test=${TEST_RESULT}, build-binaries=${BINARIES_RESULT})"
+            exit 1
+          fi
