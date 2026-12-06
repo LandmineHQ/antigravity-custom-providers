@@ -23,3 +23,8 @@ dist/**/*.test.js
 tui/.build/
 release/
 .bun-cache/
+
+# VitePress docs build outputs
+docs-site/node_modules/
+docs-site/.vitepress/cache/
+docs-site/.vitepress/dist/

@@ -1,0 +1,73 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" width="560" height="270" viewBox="0 0 560 270" role="img" aria-label="宿主侧加密凭据与零密钥配置迁移示意图">
+  <defs>
+  <linearGradient id="canvas" x1="0" y1="0" x2="0.4" y2="1">
+    <stop offset="0%" stop-color="#0b1120"/>
+    <stop offset="100%" stop-color="#0f172a"/>
+  </linearGradient>
+  <linearGradient id="brandGrad" x1="0" y1="0" x2="1" y2="1">
+    <stop offset="0%" stop-color="#2563eb"/>
+    <stop offset="100%" stop-color="#06b6d4"/>
+  </linearGradient>
+  <radialGradient id="glow" cx="50%" cy="50%" r="50%">
+    <stop offset="0%" stop-color="#60a5fa" stop-opacity="0.20"/>
+    <stop offset="60%" stop-color="#22d3ee" stop-opacity="0.06"/>
+    <stop offset="100%" stop-color="#22d3ee" stop-opacity="0"/>
+  </radialGradient>
+  <pattern id="dots" width="24" height="24" patternUnits="userSpaceOnUse">
+    <circle cx="2" cy="2" r="1.05" fill="#334155" fill-opacity="0.32"/>
+  </pattern>
+  <filter id="shadow" x="-12%" y="-12%" width="124%" height="130%">
+    <feDropShadow dx="0" dy="10" stdDeviation="14" flood-color="#000000" flood-opacity="0.52"/>
+  </filter>
+  <marker id="arrowBrand" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="5.5" markerHeight="5.5" orient="auto-start-reverse">
+    <path d="M1.6 1.6L8.4 5l-6.8 3.4" fill="none" stroke="#60a5fa" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/>
+  </marker>
+  <marker id="arrowMuted" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="5" markerHeight="5" orient="auto-start-reverse">
+    <path d="M1.8 1.8L8.2 5l-6.4 3.2" fill="none" stroke="#475569" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/>
+  </marker>
+</defs>
+  <rect width="560" height="270" rx="14" fill="url(#canvas)"/>
+  <rect width="560" height="270" rx="14" fill="url(#dots)"/>
+
+  <!-- Left: Host-only encrypted vault -->
+  <rect x="20" y="24" width="242" height="222" rx="14" fill="#111827" stroke="#1d4ed8" stroke-width="1.2" filter="url(#shadow)"/>
+  <g>
+    <rect x="36" y="38" width="126" height="22" rx="11" fill="#132544" stroke="#1e40af" stroke-width="1"/>
+    <circle cx="47" cy="49" r="3" fill="#60a5fa"/>
+    <text x="56" y="52.5" font-family="'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="9.5" font-weight="700" fill="#60a5fa" text-anchor="start">HOST-ONLY VAULT</text>
+  </g>
+  <text x="36" y="84" font-family="Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', sans-serif" font-size="13.5" font-weight="800" fill="#f1f5f9">本机加密凭据库</text>
+  <text x="36" y="104" font-family="'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="10" fill="#94a3b8">provider_credentials.json</text>
+
+  <rect x="36" y="118" width="210" height="36" rx="9" fill="#162033" stroke="#243248" stroke-width="1"/>
+  <text x="48" y="140" font-family="Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', sans-serif" font-size="10.5" fill="#cbd5e1">OS safeStorage / AES-256-GCM</text>
+
+  <rect x="36" y="162" width="210" height="36" rx="9" fill="#162033" stroke="#243248" stroke-width="1"/>
+  <text x="48" y="184" font-family="Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', sans-serif" font-size="10.5" fill="#cbd5e1">apiKeyEnv 请求时实时读取</text>
+
+  <text x="36" y="226" font-family="Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', sans-serif" font-size="10.5" font-weight="700" fill="#4ade80">✓ 密钥永不写入 YAML / 日志 / 导出</text>
+
+  <!-- Center boundary badge -->
+  <path d="M279 24V246" stroke="#1e293b" stroke-width="1.5" stroke-dasharray="4 4"/>
+
+  <!-- Right: Zero-secret data exchange -->
+  <rect x="296" y="24" width="244" height="222" rx="14" fill="#111827" stroke="#243248" stroke-width="1.2"/>
+  <g>
+    <rect x="312" y="38" width="126" height="22" rx="11" fill="#0f2a1d" stroke="#166534" stroke-width="1"/>
+    <circle cx="323" cy="49" r="3" fill="#4ade80"/>
+    <text x="332" y="52.5" font-family="'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="9.5" font-weight="700" fill="#4ade80" text-anchor="start">ZERO-SECRET SYNC</text>
+  </g>
+  <text x="312" y="84" font-family="Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', sans-serif" font-size="13.5" font-weight="800" fill="#f1f5f9">跨设备导入导出</text>
+
+  <rect x="312" y="100" width="212" height="40" rx="9" fill="#162033" stroke="#243248" stroke-width="1"/>
+  <text x="324" y="117" font-family="Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', sans-serif" font-size="11" font-weight="700" fill="#f1f5f9">YAML 导出与预览导入</text>
+  <text x="324" y="132" font-family="Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', sans-serif" font-size="9.5" fill="#94a3b8">全量 / 单 Provider · UUID 合并或替换</text>
+
+  <rect x="312" y="148" width="212" height="40" rx="9" fill="#162033" stroke="#243248" stroke-width="1"/>
+  <text x="324" y="165" font-family="Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', sans-serif" font-size="11" font-weight="700" fill="#f1f5f9">完整配置数据包 (.json)</text>
+  <text x="324" y="180" font-family="Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', sans-serif" font-size="9.5" fill="#94a3b8">YAML + 原生身份映射 + SHA-256</text>
+
+  <rect x="312" y="196" width="212" height="36" rx="9" fill="#2b2010" stroke="#92400e" stroke-width="1"/>
+  <text x="324" y="218" font-family="Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', sans-serif" font-size="10.5" font-weight="700" fill="#fbbf24">写入前自动创建本机回滚快照</text>
+</svg>

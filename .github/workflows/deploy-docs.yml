@@ -1,0 +1,89 @@
+name: Deploy docs
+
+# 构建 docs-site/ 下的 VitePress 文档站并发布到 GitHub Pages。
+# 仓库设置：Settings -> Pages -> Build and deployment -> Source = GitHub Actions。
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'docs-site/**'
+      - '.github/workflows/deploy-docs.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: pages
+  cancel-in-progress: false
+
+jobs:
+  build:
+    name: Build VitePress docs
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: npm
+          cache-dependency-path: docs-site/package-lock.json
+
+      - name: Install docs dependencies
+        run: npm ci --prefix docs-site
+
+      - name: Build VitePress
+        run: npm run build --prefix docs-site
+
+      - name: Configure Pages
+        uses: actions/configure-pages@v5
+
+      - name: Upload Pages artifact
+        uses: actions/upload-pages-artifact@v3
+        with:
+          path: docs-site/.vitepress/dist
+
+      - name: Build summary
+        shell: bash
+        run: |
+          {
+            echo "### VitePress Docs Built"
+            echo ""
+            echo "- commit: \`${GITHUB_SHA}\`"
+            echo "- base: \`/antigravity-custom-providers/\`"
+            echo "- output: \`docs-site/.vitepress/dist\`"
+            echo "- size: \`$(du -sh docs-site/.vitepress/dist | cut -f1)\`"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+  deploy:
+    name: Deploy to GitHub Pages
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Deploy to GitHub Pages
+        id: deployment
+        uses: actions/deploy-pages@v4
+
+      - name: Deploy summary
+        shell: bash
+        env:
+          PAGE_URL: ${{ steps.deployment.outputs.page_url }}
+        run: |
+          {
+            echo "### GitHub Pages Deployed"
+            echo ""
+            echo "- url: ${PAGE_URL:-https://landminehq.github.io/antigravity-custom-providers/}"
+            echo "- commit: \`${GITHUB_SHA}\`"
+          } >> "$GITHUB_STEP_SUMMARY"

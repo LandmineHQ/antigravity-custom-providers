@@ -1,0 +1,99 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" width="560" height="270" viewBox="0 0 560 270" role="img" aria-label="跨平台可点击 TUI 安装与数据管理工具示意图">
+  <defs>
+  <linearGradient id="canvas" x1="0" y1="0" x2="0.4" y2="1">
+    <stop offset="0%" stop-color="#f8fafc"/>
+    <stop offset="100%" stop-color="#f1f5f9"/>
+  </linearGradient>
+  <linearGradient id="brandGrad" x1="0" y1="0" x2="1" y2="1">
+    <stop offset="0%" stop-color="#2563eb"/>
+    <stop offset="100%" stop-color="#06b6d4"/>
+  </linearGradient>
+  <radialGradient id="glow" cx="50%" cy="50%" r="50%">
+    <stop offset="0%" stop-color="#2563eb" stop-opacity="0.13"/>
+    <stop offset="60%" stop-color="#0891b2" stop-opacity="0.06"/>
+    <stop offset="100%" stop-color="#0891b2" stop-opacity="0"/>
+  </radialGradient>
+  <pattern id="dots" width="24" height="24" patternUnits="userSpaceOnUse">
+    <circle cx="2" cy="2" r="1.05" fill="#cbd5e1" fill-opacity="0.55"/>
+  </pattern>
+  <filter id="shadow" x="-12%" y="-12%" width="124%" height="130%">
+    <feDropShadow dx="0" dy="10" stdDeviation="14" flood-color="#0f172a" flood-opacity="0.09"/>
+  </filter>
+  <marker id="arrowBrand" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="5.5" markerHeight="5.5" orient="auto-start-reverse">
+    <path d="M1.6 1.6L8.4 5l-6.8 3.4" fill="none" stroke="#2563eb" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/>
+  </marker>
+  <marker id="arrowMuted" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="5" markerHeight="5" orient="auto-start-reverse">
+    <path d="M1.8 1.8L8.2 5l-6.4 3.2" fill="none" stroke="#94a3b8" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/>
+  </marker>
+</defs>
+  <rect width="560" height="270" rx="14" fill="url(#canvas)"/>
+  <rect width="560" height="270" rx="14" fill="url(#dots)"/>
+
+  <!-- Terminal frame -->
+  <rect x="20" y="18" width="520" height="196" rx="14" fill="#ffffff" stroke="#dbe3ee" stroke-width="1.2" filter="url(#shadow)"/>
+  <circle cx="40" cy="36" r="5" fill="#ef4444" opacity="0.8"/>
+  <circle cx="56" cy="36" r="5" fill="#f59e0b" opacity="0.8"/>
+  <circle cx="72" cy="36" r="5" fill="#22c55e" opacity="0.8"/>
+  <text x="280" y="40" font-family="'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="10.5" font-weight="700" fill="#64748b" text-anchor="middle">antigravity-add-model · 可点击 TUI</text>
+  <path d="M20 52H540" stroke="#e2e8f0" stroke-width="1"/>
+
+  <!-- 5 clickable tabs -->
+  <g>
+    <rect x="34" y="62" width="86" height="22" rx="11" fill="#eff6ff" stroke="#93c5fd" stroke-width="1"/>
+    
+    <text x="77" y="76.5" font-family="'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="9.5" font-weight="700" fill="#2563eb" text-anchor="middle">1 目录检测</text>
+  </g>
+  <g>
+    <rect x="126" y="62" width="86" height="22" rx="11" fill="#f8fafc" stroke="#dbe3ee" stroke-width="1"/>
+    
+    <text x="169" y="76.5" font-family="'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="9.5" font-weight="700" fill="#334155" text-anchor="middle">2 安装/更新</text>
+  </g>
+  <g>
+    <rect x="218" y="62" width="86" height="22" rx="11" fill="#f8fafc" stroke="#dbe3ee" stroke-width="1"/>
+    
+    <text x="261" y="76.5" font-family="'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="9.5" font-weight="700" fill="#334155" text-anchor="middle">3 卸载/还原</text>
+  </g>
+  <g>
+    <rect x="310" y="62" width="92" height="22" rx="11" fill="#f8fafc" stroke="#dbe3ee" stroke-width="1"/>
+    
+    <text x="356" y="76.5" font-family="'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="9.5" font-weight="700" fill="#334155" text-anchor="middle">4 数据迁移</text>
+  </g>
+  <g>
+    <rect x="408" y="62" width="74" height="22" rx="11" fill="#f8fafc" stroke="#dbe3ee" stroke-width="1"/>
+    
+    <text x="445" y="76.5" font-family="'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="9.5" font-weight="700" fill="#334155" text-anchor="middle">5 诊断</text>
+  </g>
+
+  <!-- Step progress -->
+  <rect x="34" y="96" width="492" height="36" rx="9" fill="#f8fafc" stroke="#dbe3ee" stroke-width="1"/>
+  <text x="48" y="118" font-family="Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', sans-serif" font-size="11" font-weight="700" fill="#2563eb">① 目录识别 / 手动拖入</text>
+  <text x="184" y="118" font-family="Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', sans-serif" font-size="11" fill="#64748b">→ ② 安全预检 → ③ 事务安装 → ④ 备份完成</text>
+
+  <!-- Status checklist -->
+  <rect x="34" y="142" width="492" height="58" rx="9" fill="#f0fdf4" stroke="#86efac" stroke-width="1"/>
+  <text x="48" y="164" font-family="Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', sans-serif" font-size="11" font-weight="700" fill="#15803d">✓ 支持鼠标直接点击与键盘导航 · 无需安装 Node.js</text>
+  <text x="48" y="184" font-family="Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', sans-serif" font-size="10.5" fill="#334155">自动校验内置补丁包、检测 IDE 与独立版差异、macOS 支持克隆重签名</text>
+
+  <!-- Platform badges -->
+  <g>
+    <rect x="20" y="230" width="88" height="22" rx="11" fill="#ffffff" stroke="#dbe3ee" stroke-width="1"/>
+    
+    <text x="64" y="244.5" font-family="'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="9.5" font-weight="700" fill="#334155" text-anchor="middle">Windows x64</text>
+  </g>
+  <g>
+    <rect x="116" y="230" width="128" height="22" rx="11" fill="#ffffff" stroke="#dbe3ee" stroke-width="1"/>
+    
+    <text x="180" y="244.5" font-family="'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="9.5" font-weight="700" fill="#334155" text-anchor="middle">macOS arm64 / x64</text>
+  </g>
+  <g>
+    <rect x="252" y="230" width="136" height="22" rx="11" fill="#ffffff" stroke="#dbe3ee" stroke-width="1"/>
+    
+    <text x="320" y="244.5" font-family="'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="9.5" font-weight="700" fill="#334155" text-anchor="middle">Linux glibc / musl</text>
+  </g>
+  <g>
+    <rect x="396" y="230" width="144" height="22" rx="11" fill="#eff6ff" stroke="#93c5fd" stroke-width="1"/>
+    <circle cx="407" cy="241" r="3" fill="#2563eb"/>
+    <text x="416" y="244.5" font-family="'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="9.5" font-weight="700" fill="#2563eb" text-anchor="start">ONE-FILE BINARY</text>
+  </g>
+</svg>

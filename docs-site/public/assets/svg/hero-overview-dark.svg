@@ -1,0 +1,197 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="500" viewBox="0 0 1200 500" role="img" aria-labelledby="t d">
+  <title id="t">Antigravity Custom Providers — 本地回环代理、三钩子安全扩展与四协议直连</title>
+  <desc id="d">左侧为 Antigravity 桌面版、设置界面与 IDE；中间为经 AST 校验的三处安全钩子与本地回环代理；右侧直连四种显式协议与云端/本地模型服务商。</desc>
+  <defs>
+  <linearGradient id="canvas" x1="0" y1="0" x2="0.4" y2="1">
+    <stop offset="0%" stop-color="#0b1120"/>
+    <stop offset="100%" stop-color="#0f172a"/>
+  </linearGradient>
+  <linearGradient id="brandGrad" x1="0" y1="0" x2="1" y2="1">
+    <stop offset="0%" stop-color="#2563eb"/>
+    <stop offset="100%" stop-color="#06b6d4"/>
+  </linearGradient>
+  <radialGradient id="glow" cx="50%" cy="50%" r="50%">
+    <stop offset="0%" stop-color="#60a5fa" stop-opacity="0.20"/>
+    <stop offset="60%" stop-color="#22d3ee" stop-opacity="0.06"/>
+    <stop offset="100%" stop-color="#22d3ee" stop-opacity="0"/>
+  </radialGradient>
+  <pattern id="dots" width="24" height="24" patternUnits="userSpaceOnUse">
+    <circle cx="2" cy="2" r="1.05" fill="#334155" fill-opacity="0.32"/>
+  </pattern>
+  <filter id="shadow" x="-12%" y="-12%" width="124%" height="130%">
+    <feDropShadow dx="0" dy="10" stdDeviation="14" flood-color="#000000" flood-opacity="0.52"/>
+  </filter>
+  <marker id="arrowBrand" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="5.5" markerHeight="5.5" orient="auto-start-reverse">
+    <path d="M1.6 1.6L8.4 5l-6.8 3.4" fill="none" stroke="#60a5fa" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/>
+  </marker>
+  <marker id="arrowMuted" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="5" markerHeight="5" orient="auto-start-reverse">
+    <path d="M1.8 1.8L8.2 5l-6.4 3.2" fill="none" stroke="#475569" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/>
+  </marker>
+</defs>
+  <rect width="1200" height="500" rx="16" fill="url(#canvas)"/>
+  <rect width="1200" height="500" rx="16" fill="url(#dots)"/>
+  <ellipse cx="600" cy="245" rx="360" ry="200" fill="url(#glow)"/>
+
+  <!-- Header -->
+  <g transform="translate(36 22) scale(0.44)">
+    <rect width="64" height="64" rx="16" fill="url(#brandGrad)"/>
+    <ellipse cx="32" cy="34" rx="22" ry="9" transform="rotate(-20 32 34)" fill="none" stroke="#ffffff" stroke-opacity="0.45" stroke-width="2.4"/>
+    <path d="M32 14 L46 47 H39.4 L36.4 39.5 H27.6 L24.6 47 H18 L32 14 Z M32 23.8 L29.4 33.8 H34.6 L32 23.8 Z" fill="#ffffff"/>
+    <circle cx="48.5" cy="21.5" r="3.5" fill="#bae6fd"/>
+  </g>
+  <text x="76" y="38" font-family="Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', sans-serif" font-size="18.5" font-weight="800" letter-spacing="-0.3" fill="#f1f5f9">Antigravity Custom Providers</text>
+  <text x="76" y="55" font-family="Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', sans-serif" font-size="11" font-weight="500" fill="#94a3b8">把外部 API 与本地模型无缝接入 Antigravity · 零前端补丁 · 跨平台可点击 TUI</text>
+  <g>
+    <rect x="948" y="25" width="108" height="22" rx="11" fill="#132544" stroke="#1e40af" stroke-width="1"/>
+    <circle cx="959" cy="36" r="3" fill="#60a5fa"/>
+    <text x="968" y="39.5" font-family="'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="9.5" font-weight="700" fill="#60a5fa" text-anchor="start">3-HOOK PATCH</text>
+  </g>
+  <g>
+    <rect x="1064" y="25" width="100" height="22" rx="11" fill="#162033" stroke="#243248" stroke-width="1"/>
+    
+    <text x="1114" y="39.5" font-family="'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="9.5" font-weight="700" fill="#cbd5e1" text-anchor="middle">LOCAL PROXY</text>
+  </g>
+
+  <!-- Left column: Antigravity Surfaces -->
+  <g>
+    <rect x="36" y="108" width="230" height="78" rx="14" fill="#111827" stroke="#243248" stroke-width="1"/>
+    <rect x="36" y="128" width="3.5" height="38" rx="1.75" fill="#60a5fa"/>
+    <text x="54" y="137" font-family="Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', sans-serif" font-size="13.5" font-weight="700" fill="#f1f5f9">Antigravity 桌面版</text>
+    <text x="54" y="156" font-family="'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="10" fill="#94a3b8">resources/app.asar</text>
+    <text x="54" y="172" font-family="Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', sans-serif" font-size="10.5" fill="#cbd5e1">原生选择器 · Orchestrator / Executor</text>
+
+    <rect x="36" y="202" width="230" height="78" rx="14" fill="#111827" stroke="#243248" stroke-width="1"/>
+    <rect x="36" y="222" width="3.5" height="38" rx="1.75" fill="#22d3ee"/>
+    <text x="54" y="231" font-family="Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', sans-serif" font-size="13.5" font-weight="700" fill="#f1f5f9">Settings → Custom Models</text>
+    <text x="54" y="250" font-family="'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="10" fill="#94a3b8">providers.yaml + UUID</text>
+    <text x="54" y="266" font-family="Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', sans-serif" font-size="10.5" fill="#cbd5e1">独立服务商卡片 · 模型发现 · 实时生效</text>
+
+    <rect x="36" y="296" width="230" height="78" rx="14" fill="#111827" stroke="#243248" stroke-width="1"/>
+    <rect x="36" y="316" width="3.5" height="38" rx="1.75" fill="#a78bfa"/>
+    <text x="54" y="325" font-family="Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', sans-serif" font-size="13.5" font-weight="700" fill="#f1f5f9">Antigravity IDE / VS Code</text>
+    <text x="54" y="344" font-family="'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="10" fill="#94a3b8">jetski.cloudCodeUrl / env</text>
+    <text x="54" y="360" font-family="Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', sans-serif" font-size="10.5" fill="#cbd5e1">可逆配置适配器 · 独立托管代理</text>
+  </g>
+
+  <!-- Left Connectors -->
+  <path d="M266 147H292M266 241H292M266 335H292M292 147V335" fill="none" stroke="#475569" stroke-width="1.35" stroke-linecap="round"/>
+  <path d="M292 241H364" fill="none" stroke="#60a5fa" stroke-width="1.8" stroke-linecap="round" marker-end="url(#arrowBrand)"/>
+  <text x="328" y="228" font-family="'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="9.5" font-weight="600" fill="#94a3b8" text-anchor="middle">127.0.0.1</text>
+
+  <!-- Center Hero Card: Loopback Proxy & Three Hooks -->
+  <g filter="url(#shadow)">
+    <rect x="372" y="96" width="438" height="296" rx="18" fill="#111827" stroke="#1d4ed8" stroke-width="1.2"/>
+  </g>
+  <text x="394" y="126" font-family="Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', sans-serif" font-size="14.5" font-weight="800" fill="#f1f5f9">本地回环推理代理与安全扩展层</text>
+  <g>
+    <rect x="716" y="109" width="76" height="22" rx="11" fill="#0f2a1d" stroke="#166534" stroke-width="1"/>
+    <circle cx="727" cy="120" r="3" fill="#4ade80"/>
+    <text x="736" y="123.5" font-family="'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="9.5" font-weight="700" fill="#4ade80" text-anchor="start">SSE 流式</text>
+  </g>
+  <path d="M372 144H810" stroke="#1e293b" stroke-width="1"/>
+
+  <!-- Model picker mockup inside center card -->
+  <rect x="394" y="158" width="394" height="44" rx="12" fill="#162033" stroke="#243248" stroke-width="1"/>
+  <text x="410" y="184" font-family="'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="11.5" font-weight="700" fill="#f1f5f9">openrouter / claude-sonnet-4-5</text>
+  <g>
+    <rect x="652" y="169" width="60" height="22" rx="11" fill="#132544" stroke="#1e40af" stroke-width="1"/>
+    
+    <text x="682" y="183.5" font-family="'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="9.5" font-weight="700" fill="#60a5fa" text-anchor="middle">effort:hi</text>
+  </g>
+  <g>
+    <rect x="720" y="169" width="58" height="22" rx="11" fill="#1f1938" stroke="#5b21b6" stroke-width="1"/>
+    
+    <text x="749" y="183.5" font-family="'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="9.5" font-weight="700" fill="#a78bfa" text-anchor="middle">UUID</text>
+  </g>
+
+  <!-- Three validated hooks strip -->
+  <text x="394" y="224" font-family="Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', sans-serif" font-size="11" font-weight="700" fill="#94a3b8">三处经 AST 校验的官方扩展点（零前端补丁）</text>
+  <rect x="394" y="234" width="124" height="42" rx="10" fill="#162033" stroke="#243248" stroke-width="1"/>
+  <text x="456" y="252" font-family="'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="10" font-weight="700" fill="#60a5fa" text-anchor="middle">app.whenReady()</text>
+  <text x="456" y="267" font-family="Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', sans-serif" font-size="9.5" fill="#94a3b8" text-anchor="middle">启动代理与 IPC</text>
+
+  <rect x="529" y="234" width="124" height="42" rx="10" fill="#162033" stroke="#243248" stroke-width="1"/>
+  <text x="591" y="252" font-family="'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="10" font-weight="700" fill="#22d3ee" text-anchor="middle">languageServer</text>
+  <text x="591" y="267" font-family="Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', sans-serif" font-size="9.5" fill="#94a3b8" text-anchor="middle">推理端点指向本地</text>
+
+  <rect x="664" y="234" width="124" height="42" rx="10" fill="#162033" stroke="#243248" stroke-width="1"/>
+  <text x="726" y="252" font-family="'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="10" font-weight="700" fill="#a78bfa" text-anchor="middle">preload.js</text>
+  <text x="726" y="267" font-family="Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', sans-serif" font-size="9.5" fill="#94a3b8" text-anchor="middle">挂载设置面板</text>
+
+  <!-- Capabilities & Runtime Guarantees -->
+  <rect x="394" y="290" width="394" height="42" rx="10" fill="#132544" stroke="#1e40af" stroke-width="1"/>
+  <text x="410" y="308" font-family="Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', sans-serif" font-size="11" font-weight="700" fill="#60a5fa">实时配置解析 · 宿主侧加密凭据 · 零中转网关</text>
+  <text x="410" y="324" font-family="Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', sans-serif" font-size="10" fill="#cbd5e1">会话只记录 UUID 与推理档位；修改参数实时生效，密钥绝不外泄</text>
+
+  <!-- Modality pills -->
+  <g>
+    <rect x="394" y="346" width="74" height="22" rx="11" fill="#162033" stroke="#243248" stroke-width="1"/>
+    
+    <text x="431" y="360.5" font-family="'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="9.5" font-weight="700" fill="#cbd5e1" text-anchor="middle">Tool Calls</text>
+  </g>
+  <g>
+    <rect x="476" y="346" width="68" height="22" rx="11" fill="#162033" stroke="#243248" stroke-width="1"/>
+    
+    <text x="510" y="360.5" font-family="'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="9.5" font-weight="700" fill="#cbd5e1" text-anchor="middle">Vision</text>
+  </g>
+  <g>
+    <rect x="552" y="346" width="86" height="22" rx="11" fill="#162033" stroke="#243248" stroke-width="1"/>
+    
+    <text x="595" y="360.5" font-family="'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="9.5" font-weight="700" fill="#cbd5e1" text-anchor="middle">Reasoning</text>
+  </g>
+  <g>
+    <rect x="646" y="346" width="72" height="22" rx="11" fill="#162033" stroke="#243248" stroke-width="1"/>
+    
+    <text x="682" y="360.5" font-family="'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="9.5" font-weight="700" fill="#cbd5e1" text-anchor="middle">Retries</text>
+  </g>
+  <g>
+    <rect x="726" y="346" width="62" height="22" rx="11" fill="#162033" stroke="#243248" stroke-width="1"/>
+    
+    <text x="757" y="360.5" font-family="'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="9.5" font-weight="700" fill="#cbd5e1" text-anchor="middle">Circuit</text>
+  </g>
+
+  <!-- Right Connectors -->
+  <path d="M810 241H844M844 134V348" fill="none" stroke="#475569" stroke-width="1.35" stroke-linecap="round"/>
+  <path d="M844 134H876" fill="none" stroke="#60a5fa" stroke-width="1.5" marker-end="url(#arrowBrand)"/>
+  <path d="M844 205H876" fill="none" stroke="#60a5fa" stroke-width="1.5" marker-end="url(#arrowBrand)"/>
+  <path d="M844 277H876" fill="none" stroke="#60a5fa" stroke-width="1.5" marker-end="url(#arrowBrand)"/>
+  <path d="M844 348H876" fill="none" stroke="#60a5fa" stroke-width="1.5" marker-end="url(#arrowBrand)"/>
+
+  <!-- Right column: 4 Explicit Protocols -->
+  <g>
+    <rect x="884" y="106" width="280" height="56" rx="12" fill="#111827" stroke="#243248" stroke-width="1"/>
+    <rect x="884" y="120" width="3.5" height="28" rx="1.75" fill="#60a5fa"/>
+    <text x="900" y="130" font-family="'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="11.5" font-weight="700" fill="#f1f5f9">openai-completions</text>
+    <text x="900" y="148" font-family="Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', sans-serif" font-size="10.5" fill="#94a3b8">OpenAI · OpenRouter · DeepSeek · Ollama</text>
+
+    <rect x="884" y="177" width="280" height="56" rx="12" fill="#111827" stroke="#243248" stroke-width="1"/>
+    <rect x="884" y="191" width="3.5" height="28" rx="1.75" fill="#22d3ee"/>
+    <text x="900" y="201" font-family="'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="11.5" font-weight="700" fill="#f1f5f9">openai-responses</text>
+    <text x="900" y="219" font-family="Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', sans-serif" font-size="10.5" fill="#94a3b8">OpenAI Responses API · 原生推理输出</text>
+
+    <rect x="884" y="249" width="280" height="56" rx="12" fill="#111827" stroke="#243248" stroke-width="1"/>
+    <rect x="884" y="263" width="3.5" height="28" rx="1.75" fill="#a78bfa"/>
+    <text x="900" y="273" font-family="'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="11.5" font-weight="700" fill="#f1f5f9">anthropic-messages</text>
+    <text x="900" y="291" font-family="Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', sans-serif" font-size="10.5" fill="#94a3b8">Claude Messages · 工具调用与思考块</text>
+
+    <rect x="884" y="320" width="280" height="56" rx="12" fill="#111827" stroke="#243248" stroke-width="1"/>
+    <rect x="884" y="334" width="3.5" height="28" rx="1.75" fill="#4ade80"/>
+    <text x="900" y="344" font-family="'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="11.5" font-weight="700" fill="#f1f5f9">google-generative-ai</text>
+    <text x="900" y="362" font-family="Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', sans-serif" font-size="10.5" fill="#94a3b8">Gemini 原生协议 · 思维签名与多模态</text>
+  </g>
+
+  <!-- Bottom Feature Bar -->
+  <path d="M36 420H1164" stroke="#1e293b" stroke-width="1"/>
+  <circle cx="52" cy="458" r="4" fill="#60a5fa"/>
+  <text x="66" y="462" font-family="Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', sans-serif" font-size="12" font-weight="600" fill="#cbd5e1">7 平台可点击 TUI 单文件二进制</text>
+  <path d="M324 446V470" stroke="#1e293b" stroke-width="1"/>
+  <circle cx="348" cy="458" r="4" fill="#22d3ee"/>
+  <text x="362" y="462" font-family="Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', sans-serif" font-size="12" font-weight="600" fill="#cbd5e1">4 种显式协议直连上游</text>
+  <path d="M598 446V470" stroke="#1e293b" stroke-width="1"/>
+  <circle cx="622" cy="458" r="4" fill="#a78bfa"/>
+  <text x="636" y="462" font-family="Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', sans-serif" font-size="12" font-weight="600" fill="#cbd5e1">YAML 1.2 + 稳定 UUID 身份</text>
+  <path d="M890 446V470" stroke="#1e293b" stroke-width="1"/>
+  <circle cx="914" cy="458" r="4" fill="#4ade80"/>
+  <text x="928" y="462" font-family="Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', sans-serif" font-size="12" font-weight="600" fill="#cbd5e1">零密钥导出 · 备份与一键还原</text>
+</svg>

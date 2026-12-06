@@ -43,6 +43,8 @@
     "tui": "bun run tui/index.ts",
     "build:tui": "node scripts/build-tui.mjs",
     "build:tui:all": "node scripts/build-tui.mjs --all",
+    "docs:dev": "npm run dev --prefix docs-site",
+    "docs:build": "npm run build --prefix docs-site",
     "test:integration": "node scripts/integration-smoke.mjs"
   },
   "dependencies": {
