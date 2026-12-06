@@ -205,7 +205,7 @@ jobs:
         with:
           pattern: binary-*
           merge-multiple: true
-          path: assets
+          path: release-assets
 
       - name: Resolve and validate release inputs
         id: meta
@@ -234,8 +234,8 @@ jobs:
             echo "::error::invalid version '${VERSION}'"
             exit 1
           fi
-          test -n "$(ls -A assets)" || { echo "::error::no assets built"; exit 1; }
-          ls -lh assets
+          test -n "$(ls -A release-assets)" || { echo "::error::no assets built"; exit 1; }
+          ls -lh release-assets
 
           echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
           echo "prerelease=${PRERELEASE}" >> "$GITHUB_OUTPUT"
@@ -312,7 +312,7 @@ jobs:
           fi
 
           if [[ "$release_exists" == "1" ]]; then
-            gh release upload "$VERSION" assets/* --clobber --repo "$GH_REPO"
+            gh release upload "$VERSION" release-assets/* --clobber --repo "$GH_REPO"
             gh release edit "$VERSION" --notes-file release-body.md --repo "$GH_REPO"
             if [[ "$DRAFT" == "true" ]]; then
               echo "::warning::release $VERSION already exists; --draft 仅对新建 release 生效，已发布 release 不能回退为 draft"
@@ -331,9 +331,9 @@ jobs:
             if [[ "$DRAFT" == "true" ]]; then
               args+=(--draft)
             fi
-            if ! gh release create "$VERSION" "${args[@]}" assets/*; then
+            if ! gh release create "$VERSION" "${args[@]}" release-assets/*; then
               echo "::warning::gh release create failed; retrying as existing release upload"
-              gh release upload "$VERSION" assets/* --clobber --repo "$GH_REPO"
+              gh release upload "$VERSION" release-assets/* --clobber --repo "$GH_REPO"
               gh release edit "$VERSION" --notes-file release-body.md --repo "$GH_REPO"
             fi
             echo "Release $VERSION created (draft=${DRAFT}, prerelease=${PRERELEASE})."
@@ -362,7 +362,7 @@ jobs:
             echo ""
             echo "| Asset | Size |"
             echo "| --- | --- |"
-            for f in assets/*; do
+            for f in release-assets/*; do
               name=$(basename "$f")
               size=$(du -h "$f" | cut -f1)
               echo "| \`${name}\` | ${size} |"
