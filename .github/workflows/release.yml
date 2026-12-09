@@ -205,18 +205,20 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          mkdir -p assets
+          # The repository tracks screenshots under assets/; never stage packages there.
+          STAGE="${RUNNER_TEMP}/release-assets"
+          mkdir -p "${STAGE}"
           cd release/windows-x64
-          zip -9 ../../assets/antigravity-add-model-windows-x64.zip antigravity-add-model.exe RUN-README.txt
+          zip -9 "${STAGE}/antigravity-add-model-windows-x64.zip" antigravity-add-model.exe RUN-README.txt
           cd ../..
           for platform in linux-x64 linux-x64-musl linux-arm64 linux-arm64-musl darwin-x64 darwin-arm64; do
             chmod +x "release/${platform}/antigravity-add-model"
-            tar -C "release/${platform}" -czf "assets/antigravity-add-model-${platform}.tar.gz" \
+            tar -C "release/${platform}" -czf "${STAGE}/antigravity-add-model-${platform}.tar.gz" \
               antigravity-add-model RUN-README.txt
           done
           # 不生成聚合 SHA256SUMS：GitHub 为每个 Release 资产公布 sha256 摘要，
           # 单个二进制的哈希已写入 build-metadata.json 并在上传前校验。
-          ls -lh assets
+          ls -lh "${STAGE}"
 
       - name: Generate release body (download table and install guide)
         shell: bash
@@ -296,7 +298,7 @@ jobs:
           args=(--repo "${GITHUB_REPOSITORY}" --verify-tag --target "${HEAD_SHA}"
                 --title "${VERSION}" --notes-file release-body.md)
           if [ "${PRERELEASE}" = "true" ]; then args+=(--prerelease); fi
-          gh release create "${VERSION}" "${args[@]}" assets/*
+          gh release create "${VERSION}" "${args[@]}" "${RUNNER_TEMP}/release-assets"/*
 
       - name: Summary
         shell: bash
@@ -313,7 +315,7 @@ jobs:
             echo "- prerelease: \`${PRERELEASE}\`"
             echo "- ci run: [${RUN_ID}](https://github.com/${GITHUB_REPOSITORY}/actions/runs/${RUN_ID})"
             echo "- commit: \`${HEAD_SHA}\`"
-            echo "- packages: $(find assets -maxdepth 1 -type f | wc -l) platform archives"
+            echo "- packages: $(find "${RUNNER_TEMP}/release-assets" -maxdepth 1 -type f | wc -l) platform archives"
             echo "- page: https://github.com/${GITHUB_REPOSITORY}/releases/tag/${VERSION}"
             echo "- latest: https://github.com/${GITHUB_REPOSITORY}/releases/latest"
           } >> "$GITHUB_STEP_SUMMARY"
