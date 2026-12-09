@@ -10,6 +10,7 @@ Release history preserved from the project README. Historical entries describe t
 - Tag pushes now always create a normal release: a hyphenated tag no longer implies `prerelease`, which is an explicit manual choice. The `draft` input was removed, matching the refuse-overwrite policy.
 - CI triggers narrowed to `main` pushes, pull requests and dispatch, so version tags only start the publish workflow. `src/__tests__/release-pipeline.test.ts` pins the run-resolution contract (newest successful main push, no polling, manual run id, tag peeling).
 - Release packages are staged in `$RUNNER_TEMP` instead of the repository's tracked `assets/` screenshot directory. The first run of the refactored workflow published v2.0.3 with those ten images attached; they were removed from the release and the staging path no longer overlaps any tracked path.
+- Workflow actions moved to majors that run on Node 24, clearing the deprecated Node 20 runtime warning: `checkout@v5`, `setup-node@v5`, `upload-artifact@v6`, `download-artifact@v7`, `configure-pages@v6`, `upload-pages-artifact@v5`, `deploy-pages@v5`. `upload-artifact@v5` and `download-artifact@v6` still default to Node 20, which is why those two go one major further.
 
 ### Unreleased — Standalone 2.39 Orchestrator compatibility
 
