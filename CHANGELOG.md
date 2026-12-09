@@ -2,6 +2,14 @@
 
 Release history preserved from the project README. Historical entries describe the behavior of their release; see [compatibility and recovery](docs/compatibility.md) for current installation guidance.
 
+### Unreleased — Build-once CI and artifact-driven releases
+
+- CI now builds `dist/` exactly once, fingerprints it and publishes it as an artifact; the 7-platform binary matrix consumes that artifact with `--skip-dist-build` instead of rebuilding, so a release can no longer ship binaries compiled from a different tree than the one the tests ran against.
+- Each binary job writes `build-metadata.json` (binary and dist sha256, commit, run id, platform, `ci-<sha>` version) and keeps its artifact for 90 days. The summary job now fails the workflow when any stage is not `success`, instead of leaving partially failed matrix jobs green.
+- `release.yml` no longer compiles: it resolves the successful `ci` run for the tagged commit once via `.github/scripts/resolve-ci-run.mjs`, downloads that run's artifacts, verifies every metadata field and the shared dist fingerprint, and then creates the release. It refuses to overwrite an existing release, and a tag whose commit has no successful CI run fails immediately rather than building on its own.
+- Tag pushes now always create a normal release: a hyphenated tag no longer implies `prerelease`, which is an explicit manual choice. The `draft` input was removed, matching the refuse-overwrite policy.
+- CI triggers narrowed to `main` pushes, pull requests and dispatch, so version tags only start the publish workflow. `src/__tests__/release-pipeline.test.ts` pins the run-resolution contract (newest successful main push, no polling, manual run id, tag peeling).
+
 ### Unreleased — Standalone 2.39 Orchestrator compatibility
 
 - Native effort groups now use the published readable model ID as their key. Desktop 2.39 joins each member by `${groupKey}-${thinkingSuffix}`; UUID group keys left readable variants outside every advertised group. Stable UUID identities and saved selector aliases are retained.

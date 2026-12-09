@@ -1,15 +1,21 @@
-name: CI
+name: ci
 
-# 所有分支、PR 及手动触发均可运行完整离线测试与 7 平台单文件二进制构建验证。
+# 一次构建、处处复用：
+#   build    只编译一次 dist/（tracked 运行时模块），指纹化后作为 artifact 供后续阶段消费；
+#   test     3 平台独立复现编译与全量测试，并用 `git diff --exit-code -- dist` 防止产物漂移；
+#   binaries 7 平台原生构建，直接消费 build 的 dist/（--skip-dist-build），逐个写 build-metadata.json；
+#   summary  汇总各阶段结果，任一阶段非 success 即让 workflow 失败。
+#
+# 触发范围与发布解耦：CI 只处理 main 分支 push、PR 与手动触发；版本标签由 release 接管。
+# release 只下载本流水线产出的二进制，永不重新编译。
 # 多平台二进制在对应架构的 GitHub-hosted runner 上原生构建（不做跨 OS/跨架构编译）：
 #   windows-latest (x64) / ubuntu-latest (x64) / ubuntu-24.04-arm (arm64) /
 #   macos-15-intel (x64) / macos-15 (arm64)。
 # 注意：macos-13 / macos-14 已从 GitHub Actions 下线，不要使用。
-# musl 变体在对应架构的 glibc runner 上构建，无法在 glibc 宿主机运行，故跳过冒烟测试。
+# musl 变体在对应架构的 glibc runner 上构建，无法在 glibc 宿主机运行，故跳过运行时冒烟测试。
 on:
   push:
-    branches:
-      - '**'
+    branches: [main]
   pull_request:
   workflow_dispatch:
 
@@ -17,14 +23,100 @@ permissions:
   contents: read
 
 concurrency:
-  group: ci-${{ github.workflow }}-${{ github.ref }}
+  group: ci-${{ github.ref }}
   cancel-in-progress: true
 
+env:
+  APP_VERSION: ci-${{ github.sha }}
+  NODE_VERSION: '24'
+  BUN_VERSION: '1.4.4'
+
 jobs:
+  build:
+    name: Build addon dist
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    outputs:
+      dist_sha256: ${{ steps.fingerprint.outputs.sha256 }}
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: npm
+
+      - name: Install locked dependencies
+        run: npm ci --ignore-scripts
+
+      - name: Build addon TypeScript (dist/)
+        run: npm run build
+
+      - name: Typecheck TUI source
+        run: npx tsc -p tui/tsconfig.json
+
+      - name: Check operational script syntax
+        shell: bash
+        run: |
+          set -euo pipefail
+          for script in scripts/*.mjs .github/scripts/*.mjs; do
+            node --check "$script"
+          done
+
+      - name: Fingerprint dist
+        id: fingerprint
+        shell: bash
+        run: |
+          set -euo pipefail
+          SHA=$(node - <<'NODE'
+          const fs = require('node:fs');
+          const path = require('node:path');
+          const crypto = require('node:crypto');
+          const root = 'dist';
+          const files = [];
+          (function walk(dir) {
+            for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+              const full = path.join(dir, entry.name);
+              if (entry.isDirectory()) walk(full); else files.push(full);
+            }
+          })(root);
+          const digest = crypto.createHash('sha256');
+          for (const file of files.sort()) {
+            digest.update(path.relative(root, file).replaceAll('\\', '/'));
+            digest.update('\0');
+            digest.update(crypto.createHash('sha256').update(fs.readFileSync(file)).digest('hex'));
+            digest.update('\n');
+          }
+          process.stdout.write(digest.digest('hex'));
+          NODE
+          )
+          echo "sha256=${SHA}" >> "$GITHUB_OUTPUT"
+          {
+            echo "### Addon dist"
+            echo ""
+            echo "- version: \`${APP_VERSION}\`"
+            echo "- commit: \`${GITHUB_SHA}\`"
+            echo "- dist sha256: \`${SHA}\`"
+            echo "- files: \`$(find dist -type f | wc -l)\`"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload addon dist
+        uses: actions/upload-artifact@v4
+        with:
+          name: addon-dist
+          path: dist
+          if-no-files-found: error
+          retention-days: 1
+
   test:
     name: test-${{ matrix.os }}
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 20
+    timeout-minutes: 25
     strategy:
       fail-fast: false
       matrix:
@@ -39,7 +131,7 @@ jobs:
       - name: Setup Node.js
         uses: actions/setup-node@v4
         with:
-          node-version: '24'
+          node-version: ${{ env.NODE_VERSION }}
           cache: npm
 
       - name: Install locked dependencies
@@ -57,12 +149,10 @@ jobs:
         id: syntax
         shell: bash
         run: |
-          node --check scripts/deploy.mjs
-          node --check scripts/macos-clone.mjs
-          node --check scripts/update-preflight.mjs
-          node --check scripts/doctor.mjs
-          node --check scripts/build-tui.mjs
-          node --check scripts/verify-tui-binary.mjs
+          set -euo pipefail
+          for script in scripts/*.mjs .github/scripts/*.mjs; do
+            node --check "$script"
+          done
 
       - name: Unit and fixture deployment tests
         id: unit_test
@@ -114,8 +204,9 @@ jobs:
             echo "| \`dist/\` clean diff | \`${DIST_OUTCOME}\` |"
           } >> "$GITHUB_STEP_SUMMARY"
 
-  build-binaries:
+  binaries:
     name: build-${{ matrix.name }}
+    needs: [build, test]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 45
     strategy:
@@ -125,40 +216,40 @@ jobs:
           - name: windows-x64
             os: windows-latest
             target: bun-windows-x64
-            artifact: antigravity-add-model-windows-x64
-            binary: release/windows-x64/antigravity-add-model.exe
+            dir: windows-x64
+            binary: antigravity-add-model.exe
           - name: linux-x64
             os: ubuntu-latest
             target: bun-linux-x64
-            artifact: antigravity-add-model-linux-x64
-            binary: release/linux-x64/antigravity-add-model
+            dir: linux-x64
+            binary: antigravity-add-model
           - name: linux-x64-musl
             os: ubuntu-latest
             target: bun-linux-x64-musl
-            artifact: antigravity-add-model-linux-x64-musl
-            binary: release/linux-x64-musl/antigravity-add-model
+            dir: linux-x64-musl
+            binary: antigravity-add-model
             skip_runtime_smoke: true
           - name: linux-arm64
             os: ubuntu-24.04-arm
             target: bun-linux-arm64
-            artifact: antigravity-add-model-linux-arm64
-            binary: release/linux-arm64/antigravity-add-model
+            dir: linux-arm64
+            binary: antigravity-add-model
           - name: linux-arm64-musl
             os: ubuntu-24.04-arm
             target: bun-linux-arm64-musl
-            artifact: antigravity-add-model-linux-arm64-musl
-            binary: release/linux-arm64-musl/antigravity-add-model
+            dir: linux-arm64-musl
+            binary: antigravity-add-model
             skip_runtime_smoke: true
           - name: darwin-x64
             os: macos-15-intel
             target: bun-darwin-x64
-            artifact: antigravity-add-model-darwin-x64
-            binary: release/darwin-x64/antigravity-add-model
+            dir: darwin-x64
+            binary: antigravity-add-model
           - name: darwin-arm64
             os: macos-15
             target: bun-darwin-arm64
-            artifact: antigravity-add-model-darwin-arm64
-            binary: release/darwin-arm64/antigravity-add-model
+            dir: darwin-arm64
+            binary: antigravity-add-model
 
     steps:
       - name: Checkout
@@ -169,13 +260,13 @@ jobs:
       - name: Setup Node.js
         uses: actions/setup-node@v4
         with:
-          node-version: '24'
+          node-version: ${{ env.NODE_VERSION }}
           cache: npm
 
       - name: Setup Bun
         uses: oven-sh/setup-bun@v2
         with:
-          bun-version: '1.4.4'
+          bun-version: ${{ env.BUN_VERSION }}
 
       - name: Show toolchain versions
         shell: bash
@@ -187,8 +278,11 @@ jobs:
       - name: Install locked dependencies
         run: npm ci --ignore-scripts
 
-      - name: Build addon TypeScript (dist/)
-        run: npm run build
+      - name: Download addon dist from build
+        uses: actions/download-artifact@v4
+        with:
+          name: addon-dist
+          path: dist
 
       - name: Compile binary (${{ matrix.target }})
         run: node scripts/build-tui.mjs --skip-dist-build --target=${{ matrix.target }}
@@ -197,36 +291,63 @@ jobs:
         id: check_binary
         shell: bash
         run: |
-          INFO=$(node -e "const fs=require('node:fs');const f=process.argv[1];const b=fs.readFileSync(f);console.log(b.length + ' ' + b.subarray(0,4).toString('hex'));" "${{ matrix.binary }}")
+          set -euo pipefail
+          BINARY="release/${{ matrix.dir }}/${{ matrix.binary }}"
+          test -f "$BINARY"
+          INFO=$(node -e "const fs=require('node:fs');const f=process.argv[1];const b=fs.readFileSync(f);console.log(b.length + ' ' + b.subarray(0,4).toString('hex'));" "$BINARY")
           BYTES=$(echo "$INFO" | awk '{print $1}')
           MAGIC=$(echo "$INFO" | awk '{print $2}')
-          echo "${{ matrix.binary }}: ${BYTES} bytes, magic=${MAGIC}"
+          echo "$BINARY: ${BYTES} bytes, magic=${MAGIC}"
           echo "magic=${MAGIC}" >> "$GITHUB_OUTPUT"
-          echo "size=$(du -h "${{ matrix.binary }}" | cut -f1)" >> "$GITHUB_OUTPUT"
+          echo "size=$(du -h "$BINARY" | cut -f1)" >> "$GITHUB_OUTPUT"
 
       - name: Smoke test binary (native platform only)
         id: smoke
         if: ${{ !matrix.skip_runtime_smoke }}
         shell: bash
-        run: node scripts/verify-tui-binary.mjs --exe "${{ matrix.binary }}" --timeout 90000
+        run: node scripts/verify-tui-binary.mjs --exe "release/${{ matrix.dir }}/${{ matrix.binary }}" --timeout 90000
+
+      - name: Write build metadata
+        shell: bash
+        env:
+          DIST_SHA256: ${{ needs.build.outputs.dist_sha256 }}
+        run: |
+          set -euo pipefail
+          BINARY="release/${{ matrix.dir }}/${{ matrix.binary }}"
+          BINARY_SHA256=$(node -e "const c=require('node:crypto'),f=require('node:fs');console.log(c.createHash('sha256').update(f.readFileSync(process.argv[1])).digest('hex'));" "$BINARY")
+          test "${DIST_SHA256}" != ""
+          cat > "release/${{ matrix.dir }}/build-metadata.json" <<EOF
+          {
+            "artifact": "antigravity-add-model-${{ matrix.name }}",
+            "binary": "${{ matrix.binary }}",
+            "binary_sha256": "${BINARY_SHA256}",
+            "bun_target": "${{ matrix.target }}",
+            "commit": "${GITHUB_SHA}",
+            "dist_sha256": "${DIST_SHA256}",
+            "node": "$(node --version | sed 's/^v//')",
+            "platform": "${{ matrix.name }}",
+            "run_attempt": "${GITHUB_RUN_ATTEMPT}",
+            "run_id": "${GITHUB_RUN_ID}",
+            "version": "${APP_VERSION}",
+            "workflow": "${GITHUB_WORKFLOW_REF}"
+          }
+          EOF
+          cat "release/${{ matrix.dir }}/build-metadata.json"
 
       - name: Upload artifact
         uses: actions/upload-artifact@v4
         with:
-          name: ${{ matrix.artifact }}
-          path: |
-            ${{ matrix.binary }}
-            release/${{ matrix.name }}/RUN-README.txt
+          name: antigravity-add-model-${{ matrix.name }}
+          path: release/${{ matrix.dir }}
           if-no-files-found: error
-          retention-days: 30
+          retention-days: 90
 
       - name: Build summary
         if: always()
         shell: bash
         env:
           TARGET: ${{ matrix.target }}
-          ARTIFACT: ${{ matrix.artifact }}
-          BINARY: ${{ matrix.binary }}
+          ARTIFACT: antigravity-add-model-${{ matrix.name }}
           MAGIC: ${{ steps.check_binary.outputs.magic }}
           SIZE: ${{ steps.check_binary.outputs.size }}
           SKIP_SMOKE: ${{ matrix.skip_runtime_smoke }}
@@ -235,9 +356,9 @@ jobs:
           {
             echo "### Binary: \`${TARGET}\`"
             echo ""
+            echo "- version: \`${APP_VERSION}\`"
             echo "- commit: \`${GITHUB_SHA}\`"
             echo "- artifact: \`${ARTIFACT}\`"
-            echo "- binary: \`${BINARY}\`"
             echo "- size: \`${SIZE:-n/a}\` (magic: \`${MAGIC:-n/a}\`)"
             if [ "${SKIP_SMOKE}" = "true" ]; then
               echo "- runtime smoke: skipped (musl target on glibc runner; verify on target distro)"
@@ -247,34 +368,42 @@ jobs:
           } >> "$GITHUB_STEP_SUMMARY"
 
   summary:
-    name: CI Summary
-    needs: [test, build-binaries]
+    name: CI summary
+    needs: [build, test, binaries]
     if: always()
     runs-on: ubuntu-latest
     timeout-minutes: 5
+
     steps:
-      - name: Write overall CI summary
+      - name: Summarize CI result
         shell: bash
         env:
+          BUILD_RESULT: ${{ needs.build.result }}
           TEST_RESULT: ${{ needs.test.result }}
-          BINARIES_RESULT: ${{ needs.build-binaries.result }}
+          BINARIES_RESULT: ${{ needs.binaries.result }}
         run: |
+          set -euo pipefail
           {
-            echo "## CI Pipeline Summary"
+            echo "## CI summary"
+            echo ""
+            echo "| Stage | Result |"
+            echo "| --- | --- |"
+            echo "| Addon dist build + fingerprint | \`${BUILD_RESULT}\` |"
+            echo "| Tests / lint / integration (Ubuntu, macOS, Windows) | \`${TEST_RESULT}\` |"
+            echo "| 7-platform TUI binaries | \`${BINARIES_RESULT}\` |"
             echo ""
             echo "- event: \`${GITHUB_EVENT_NAME}\`"
             echo "- ref: \`${GITHUB_REF}\`"
             echo "- commit: \`${GITHUB_SHA}\`"
+            echo "- run: \`${GITHUB_RUN_ID}\`"
+            echo "- artifacts: \`addon-dist\` (1 day), \`antigravity-add-model-*\` (90 days)"
             echo ""
-            echo "| Stage | Status |"
-            echo "| --- | --- |"
-            echo "| Unit / Fixture / Lint / Integration (Ubuntu / macOS / Windows) | \`${TEST_RESULT}\` |"
-            echo "| Standalone TUI Binaries (7 native targets) | \`${BINARIES_RESULT}\` |"
-            echo ""
-            echo "> Compiled single-file binaries are attached as workflow artifacts (retained for 30 days)."
+            echo "> Release consumes these artifacts by run id; it never rebuilds."
           } >> "$GITHUB_STEP_SUMMARY"
 
-          if [ "${TEST_RESULT}" != "success" ] || [ "${BINARIES_RESULT}" != "success" ]; then
-            echo "::error::CI failed (test=${TEST_RESULT}, build-binaries=${BINARIES_RESULT})"
-            exit 1
-          fi
+          for result in "${BUILD_RESULT}" "${TEST_RESULT}" "${BINARIES_RESULT}"; do
+            if [ "${result}" != "success" ]; then
+              echo "::error::a required CI stage did not succeed (build=${BUILD_RESULT}, test=${TEST_RESULT}, binaries=${BINARIES_RESULT})"
+              exit 1
+            fi
+          done

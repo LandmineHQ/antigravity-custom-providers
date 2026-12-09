@@ -27,8 +27,8 @@ node scripts/verify-tui-binary.mjs --exe release/windows-x64/antigravity-add-mod
 ```
 
 CI 与发布流水线：
-- **CI（`.github/workflows/ci.yml`）**：在所有分支、PR 和手动触发时并行运行 3 平台 Node 24 测试/Lint 矩阵 + 7 平台原生 Bun 二进制构建与冒烟测试，并输出分阶段与汇总 Job Summary。
-- **Release CI（`.github/workflows/release.yml`）**：推送 `v*` 标签或手动 `workflow_dispatch`（指定 `version` / `prerelease` / `draft`）时在对应架构 runner 原生编译 7 平台压缩包、自动生成带下载表格与使用说明的 Release 页面，并输出 Release Workflow Summary。
+- **CI（`.github/workflows/ci.yml`）**：`main` 分支 push、PR 和手动触发时运行。先由 `build` 任务编译一次 `dist/` 并计算 sha256 指纹，`test` 矩阵在 3 个平台复现编译、跑全量测试并校验 `dist/` 与源码一致，`binaries` 矩阵再消费同一份 `dist/` 产物原生构建 7 平台二进制、逐个冒烟测试并写入 `build-metadata.json`；任一阶段非 success 时汇总任务直接失败。
+- **Release（`.github/workflows/release.yml`）**：推送 `v*` 标签或手动 `workflow_dispatch`（`version` 必填、`ci_run_id` 可选、`prerelease` 可选）时**不重新编译**，而是解析该提交上成功的 CI 运行、下载其 7 平台产物、逐项校验 commit/run/platform/version/sha256 后打包发布；已存在的 Release 会被拒绝覆盖。
 
 开发调试时可直接运行源码（无需打包二进制）：
 

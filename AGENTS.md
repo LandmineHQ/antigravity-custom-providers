@@ -77,8 +77,8 @@ npm run docs:build                   # Build VitePress docs site -> docs-site/.v
 ```
 
 ### Workflows
-- `.github/workflows/ci.yml`: 3-OS Node 24 test/lint/integration matrix + 7-target native Bun binary build & smoke matrix + job summaries.
-- `.github/workflows/release.yml`: Tag (`v*`) or manual `workflow_dispatch` 7-target native binary build, packaging (`.zip` / `.tar.gz`, no SHA256SUMS), GitHub Release publish with download table, and workflow summary.
+- `.github/workflows/ci.yml`: build-once pipeline — one `dist/` build with a sha256 fingerprint, a 3-OS Node 24 test/lint/integration matrix that also asserts `git diff --exit-code -- dist`, and a 7-target native Bun binary matrix that consumes that dist artifact, smoke-tests each binary and uploads `build-metadata.json`. Runs on `main` pushes, PRs and dispatch only; `summary` fails the workflow when any stage is not `success`.
+- `.github/workflows/release.yml`: publishing only, never compiles. Resolves the successful `ci` run for the tagged commit via `.github/scripts/resolve-ci-run.mjs` (one lookup, no polling), downloads that run's artifacts, verifies commit/run/platform/version/sha256 from `build-metadata.json`, packages `.zip` / `.tar.gz` (no SHA256SUMS), refuses to overwrite an existing release, then creates it with the download table. Tag pushes publish a normal release; `prerelease` is an explicit manual choice.
 - `.github/workflows/deploy-docs.yml`: VitePress build and GitHub Pages deployment for `docs-site/`.
 
 ### Test Rules & Boundaries
