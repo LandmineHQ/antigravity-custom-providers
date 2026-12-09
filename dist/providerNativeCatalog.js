@@ -16,7 +16,9 @@ const EFFORT_LABELS = {
 };
 /** Configured keys are free-form; an unknown key is shown as written. */
 const effortLabel = (effort) => EFFORT_LABELS[effort] ?? effort;
-const NATIVE_SUFFIX_EFFORTS = new Set(['low', 'medium', 'high', 'xhigh', 'max']);
+const isNativeOrchestratorId = (id) => id === 'gemini-pro-coordinator' ||
+    id === 'gemini-pro-orchestrator' ||
+    id.startsWith('gemini-pro-orchestrator-');
 const COLLECTIONS = ['models', 'availableModels', 'available_models'];
 const GROUP_COLLECTIONS = ['groupedModels', 'grouped_models'];
 const object = (value) => value !== null && typeof value === 'object' && !Array.isArray(value);
@@ -33,7 +35,11 @@ function readableFamilyId(model) {
         .replace(/-+/g, '-')
         .replace(/^[-._]+|[-._]+$/g, '')
         .slice(0, 64);
-    return folded && !/^\d+$/.test(folded) ? folded : `custom-${model.recordId.toLowerCase()}`;
+    return isNativeOrchestratorId(folded)
+        ? `custom-${folded}`
+        : folded && !/^\d+$/.test(folded)
+            ? folded
+            : `custom-${model.recordId.toLowerCase()}`;
 }
 /** Enumerate before allocating identities. No identity allocation, credential access, or config I/O occurs here. */
 function enumerateNativeVariants(config) {
@@ -127,7 +133,7 @@ function upstreamInventory(upstream) {
                 labels.add(entry.displayName);
         }
     }
-    return { ids, enums, labels };
+    return { ids, roleIds: new Set([...ids].map(modelCatalog_1.nativeRoleCatalogId)), enums, labels };
 }
 function mimeTypes(model) {
     const inputs = model.input ?? ['text'];
@@ -164,28 +170,49 @@ function buildProviderNativeCatalog(config, identities, upstream = {}) {
     const variants = [];
     const routing = new Map();
     const roles = { orchestrators: [], executors: [] };
-    // The readable ID is user-visible (pickers, swarm board, subagent rows), so it must stay unique
-    // against both the native inventory and every other configured model.
-    // Native ownership is a skip (checked below), not a rename; this set only de-duplicates our own.
-    const usedReadableIds = new Set();
-    const readableByModel = new Map();
-    const specs = enumerateNativeVariants(config).map((spec) => {
-        const suffix = spec.catalogId.slice(spec.familyId.length);
-        let readable = readableByModel.get(spec.modelRecordId);
-        if (!readable) {
-            const taken = (value) => usedReadableIds.has(value.toLowerCase());
-            readable = readableFamilyId(spec.model);
-            if (taken(readable))
-                readable = `${readable}-${spec.providerId}`.replace(/[^0-9A-Za-z._-]+/g, '-');
-            if (taken(readable))
-                readable = `${readable}-${spec.modelRecordId.slice(0, 8)}`;
-            if (taken(readable))
-                readable = spec.catalogId;
-            usedReadableIds.add(readable.toLowerCase());
-            readableByModel.set(spec.modelRecordId, readable);
+    // Reserve every configured family's natural IDs and stable aliases before publishing active models.
+    // Disabled records keep their namespace, and two efforts in one family may share a native role ID.
+    const configuredFamilies = Object.values(config.providers).flatMap((provider) => provider.models.map((model) => {
+        const modelRecordId = model.recordId.toLowerCase();
+        const familyId = `custom-${modelRecordId}`;
+        const efforts = model.reasoningEfforts ? Object.keys(model.reasoningEfforts) : [];
+        const suffixes = efforts.length ? efforts.map((effort) => `-${effort}`) : [''];
+        let readable = readableFamilyId(model);
+        if (suffixes.some((suffix) => isNativeOrchestratorId(`${readable}${suffix}`)))
+            readable = `custom-${readable}`;
+        return { modelRecordId, familyId, readable, suffixes };
+    })).sort((a, b) => a.familyId.localeCompare(b.familyId));
+    const namespaceOwners = new Map();
+    for (const { modelRecordId, familyId, readable, suffixes } of configuredFamilies) {
+        // The bare token also reserves models/<token>, including the allocator's models/record-UUID alias.
+        for (const base of [readable, familyId, `record-${modelRecordId}`]) {
+            for (const id of [base, ...suffixes.map((suffix) => `${base}${suffix}`)]) {
+                for (const token of [id, (0, modelCatalog_1.nativeRoleCatalogId)(id)]) {
+                    const key = token.toLowerCase();
+                    const owners = namespaceOwners.get(key) ?? new Set();
+                    owners.add(familyId);
+                    namespaceOwners.set(key, owners);
+                }
+            }
         }
-        return { ...spec, catalogId: `${readable}${suffix}` };
-    });
+    }
+    const conflictingFamilies = new Set();
+    for (const owners of namespaceOwners.values()) {
+        if (owners.size > 1)
+            for (const familyId of owners)
+                conflictingFamilies.add(familyId);
+    }
+    // Full UUID families already own their aliases. They cannot claim another record's UUID and do
+    // not depend on provider keys, model ordering, enabled state, or a shortened UUID's uniqueness.
+    const readableByModel = new Map(configuredFamilies.map(({ modelRecordId, familyId, readable }) => [
+        modelRecordId, conflictingFamilies.has(familyId) ? familyId : readable,
+    ]));
+    const specs = enumerateNativeVariants(config)
+        .sort((a, b) => a.familyId.localeCompare(b.familyId))
+        .map((spec) => ({
+        ...spec,
+        catalogId: `${readableByModel.get(spec.modelRecordId)}${spec.catalogId.slice(spec.familyId.length)}`,
+    }));
     const diagnose = (spec, code, message) => {
         diagnostics.push({
             code,
@@ -235,7 +262,11 @@ function buildProviderNativeCatalog(config, identities, upstream = {}) {
         specCounts.set(spec.catalogId, (specCounts.get(spec.catalogId) ?? 0) + 1);
     const candidates = [];
     for (const spec of specs) {
-        if (inventory.ids.has(spec.familyId) || inventory.ids.has(spec.catalogId)) {
+        const readableBase = readableByModel.get(spec.modelRecordId);
+        if (inventory.ids.has(spec.familyId) ||
+            inventory.ids.has(spec.catalogId) ||
+            inventory.ids.has(readableBase) ||
+            inventory.roleIds.has((0, modelCatalog_1.nativeRoleCatalogId)(spec.catalogId))) {
             diagnose(spec, 'native-id-collision', 'A native model or family already owns this catalog ID.');
             continue;
         }
@@ -279,6 +310,7 @@ function buildProviderNativeCatalog(config, identities, upstream = {}) {
         usedLabels.add(label);
         familyLabels.set(spec.familyId, label);
     }
+    const roleOwners = new Map(candidates.map(({ spec }) => [(0, modelCatalog_1.nativeRoleCatalogId)(spec.catalogId), spec.familyId]));
     const usedVariantLabels = new Set(inventory.labels);
     const entries = [];
     for (const { spec, allocated } of candidates) {
@@ -338,15 +370,13 @@ function buildProviderNativeCatalog(config, identities, upstream = {}) {
                 supportedGenerationMethods: ['generateContent', 'countTokens'],
             },
         });
-        // Native ZW matches eligibility after stripping the effort suffix. Publish the family once;
-        // the individual catalog IDs and placeholder enums still identify each selectable variant.
-        // The native filter compares the effort-stripped catalog ID with a role entry. Family and
-        // readable base cover every suffix the native pattern strips; an effort it does not strip
-        // (off/minimal) needs its exact variant ID, which keeps the arrays short for common efforts.
+        // Native eligibility strips its effort pattern from the complete catalog ID, including
+        // suffixes inside an upstream ID or a free-form effort. Retain only compatibility aliases
+        // that cannot give another native or custom model the opted-in role.
         const readableBase = readableByModel.get(spec.modelRecordId);
-        const unlisted = spec.effort !== undefined && !NATIVE_SUFFIX_EFFORTS.has(spec.effort) ? [spec.catalogId] : [];
-        const roleIds = [...new Set([spec.familyId, readableBase, ...unlisted]
-                .filter((id) => typeof id === 'string' && id.length > 0))];
+        const nativeRoleId = (0, modelCatalog_1.nativeRoleCatalogId)(spec.catalogId);
+        const roleIds = [...new Set([spec.familyId, readableBase, nativeRoleId])].filter((id) => id === nativeRoleId ||
+            (!inventory.roleIds.has(id) && (!roleOwners.has(id) || roleOwners.get(id) === spec.familyId)));
         if (spec.model.nativeRoles?.includes('orchestrator'))
             for (const id of roleIds)
                 if (!roles.orchestrators.includes(id))
@@ -367,7 +397,8 @@ function buildProviderNativeCatalog(config, identities, upstream = {}) {
         if (!levels.length)
             continue;
         const selected = levels.find((entry) => entry.effort === requested) ?? levels[0];
-        groups[familyId] = {
+        // Native clients join a group to its members by `${groupKey}-${thinkingSuffix}`.
+        groups[readableByModel.get(spec.modelRecordId)] = {
             displayName: familyLabels.get(familyId),
             supportedThinkingLevels: levels.map((entry) => ({
                 thinkingSuffix: entry.effort,

@@ -2,6 +2,13 @@
 
 Release history preserved from the project README. Historical entries describe the behavior of their release; see [compatibility and recovery](docs/compatibility.md) for current installation guidance.
 
+### Unreleased — Standalone 2.39 Orchestrator compatibility
+
+- Native effort groups now use the published readable model ID as their key. Desktop 2.39 joins each member by `${groupKey}-${thinkingSuffix}`; UUID group keys left readable variants outside every advertised group. Stable UUID identities and saved selector aliases are retained.
+- Orchestrator/Executor role IDs follow the native suffix normalization on the complete published ID, including free-form efforts and model IDs ending in `-high` or similar suffixes. Families with overlapping normalized IDs are distinguished before publication so an opted-in model cannot grant a role to another record. Coordinator/orchestrator reserved IDs and existing UUID selector aliases are protected.
+- Child generation accepts cascade labels in either the Cloud Code envelope or its nested request, with nested labels taking precedence. Planner and executor requests continue to resolve their own selectors; a disabled executor returns 503 without borrowing the parent's model.
+- Static inspection and read-only hook validation cover the installed Windows 2.39.0 package; local regressions cover catalog membership, role eligibility, and streamed/non-streamed requests to distinct mock providers. See [the 2.39 analysis](docs/native-orchestrator-2.39.zh.md) for the new Default/Custom behavior and live verification boundary.
+
 ### Unreleased — Provider manager UI
 
 - Saved providers now start collapsed: the manager no longer expands the first record on load, and adding a provider still opens the new draft for editing.

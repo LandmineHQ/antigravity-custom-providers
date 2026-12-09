@@ -11,6 +11,7 @@ const P1 = '10000000-0000-4000-8000-000000000001';
 const P2 = '10000000-0000-4000-8000-000000000002';
 const M1 = '20000000-0000-4000-8000-000000000001';
 const M2 = '20000000-0000-4000-8000-000000000002';
+const M3 = '20000000-0000-4000-8000-000000000003';
 const family = `custom-${M1}`;
 const visible = 'upstream-chat';
 
@@ -73,7 +74,7 @@ describe('provider native effort catalog', () => {
     const config = fixture();
     const result = buildProviderNativeCatalog(config, identities(config));
     expect(result.catalog.groupedModels).toEqual({
-      [family]: {
+      [visible]: {
         displayName: 'Chat',
         supportedThinkingLevels: [
           { thinkingSuffix: 'low', thinkingDisplayName: 'Low' },
@@ -179,6 +180,21 @@ describe('provider native effort catalog', () => {
     expect(new Set(result.variants.map((variant) => variant.displayName)).size).toBe(4);
     expect(new Set(result.variants.map((variant) => variant.placeholderValue)).size).toBe(4);
     expect(Object.keys(result.catalog.groupedModels as object)).toEqual([family, `custom-${M2}`]);
+    for (const [base, modelRecordId] of [[family, M1], [`custom-${M2}`, M2]]) {
+      const group = (
+        result.catalog.groupedModels as Record<
+          string,
+          { supportedThinkingLevels: { thinkingSuffix: string }[]; defaultThinkingSuffix: string }
+        >
+      )[base];
+      const members = group.supportedThinkingLevels.map(({ thinkingSuffix }) =>
+        resolveProviderNativeVariant(result, `${base}-${thinkingSuffix}`),
+      );
+      expect(members.map((variant) => variant?.modelRecordId)).toEqual([modelRecordId, modelRecordId]);
+      expect(members.map((variant) => variant?.effort)).toEqual(['low', 'high']);
+      expect(resolveProviderNativeVariant(result, `${base}-${group.defaultThinkingSuffix}`)?.effort).toBe('high');
+      expect(resolveProviderNativeVariant(result, `custom-${modelRecordId}-low`)).toBe(members[0]);
+    }
   });
 
   it.each([false, undefined, {}] as const)('publishes one base model without invented effort for %j', (reasoning) => {
@@ -209,7 +225,7 @@ describe('provider native effort catalog', () => {
       executors: [family, visible, `${visible}-off`, `${visible}-minimal`],
     });
     expect(result.diagnostics).toEqual([]);
-    expect((result.catalog.groupedModels as Record<string, unknown>)[family]).toMatchObject({
+    expect((result.catalog.groupedModels as Record<string, unknown>)[visible]).toMatchObject({
       supportedThinkingLevels: [
         { thinkingSuffix: 'off', thinkingDisplayName: 'Off' },
         { thinkingSuffix: 'minimal', thinkingDisplayName: 'Minimal' },
@@ -240,6 +256,255 @@ describe('provider native effort catalog', () => {
     expect(result.variants.map((variant) => variant.effort)).toEqual(efforts);
   });
 
+  it.each(['low', 'medium', 'high', 'xhigh', 'max'])('keeps a model ID ending in -%s eligible without a declared effort', (suffix) => {
+    const config = fixture();
+    const model = config.providers.first.models[0];
+    model.id = `worker-${suffix}`;
+    model.reasoningEfforts = false;
+    model.nativeRoles = ['executor'];
+    delete model.defaultReasoningEffort;
+    const result = buildProviderNativeCatalog(config, identities(config));
+    expect(result.variants[0].catalogId).toBe(model.id);
+    expect(result.roles).toEqual({ orchestrators: [], executors: [family, model.id, 'worker'] });
+    expect(result.roles.executors).toContain(model.id.replace(/-(low|medium|high|xhigh|max)$/, ''));
+    expect(resolveProviderNativeVariant(result, family)).toBe(result.variants[0]);
+    expect(result.catalog).not.toHaveProperty('groupedModels');
+  });
+
+  it('joins native metadata to readable variant IDs for free-form efforts and retains stable UUID routing', () => {
+    const config = fixture();
+    const model = config.providers.first.models[0];
+    model.id = 'worker-high';
+    model.reasoningEfforts = { 'budget-high': 'wire-budget', deep_scan2: 'wire-deep', low: 'wire-low' };
+    model.defaultReasoningEffort = 'budget-high';
+    model.nativeRoles = ['orchestrator'];
+    const result = buildProviderNativeCatalog(config, identities(config));
+    expect(result.catalog.groupedModels).toEqual({
+      'worker-high': {
+        displayName: 'Chat',
+        supportedThinkingLevels: [
+          { thinkingSuffix: 'budget-high', thinkingDisplayName: 'budget-high' },
+          { thinkingSuffix: 'deep_scan2', thinkingDisplayName: 'deep_scan2' },
+          { thinkingSuffix: 'low', thinkingDisplayName: 'Low' },
+        ],
+        defaultThinkingSuffix: 'budget-high',
+      },
+    });
+    for (const [effort, wire] of Object.entries(model.reasoningEfforts)) {
+      const catalogId = `${model.id}-${effort}`;
+      const member = resolveProviderNativeVariant(result, catalogId);
+      expect(modelMap(result)[catalogId]).toBeDefined();
+      expect(member).toMatchObject({ familyId: family, modelRecordId: M1, effort, wireEffort: wire });
+      expect(resolveProviderNativeVariant(result, `${family}-${effort}`)).toBe(member);
+      expect(resolveProviderNativeVariant(result, `models/record-${M1}-${effort}`)).toBe(member);
+      expect(result.roles.orchestrators).toContain(catalogId.replace(/-(low|medium|high|xhigh|max)$/, ''));
+    }
+    expect(result.roles).toEqual({
+      orchestrators: [family, 'worker-high', 'worker-high-budget', 'worker-high-deep_scan2'],
+      executors: [],
+    });
+    expect(result.diagnostics).toEqual([]);
+  });
+
+  it.each([
+    { firstId: 'worker', secondId: 'worker-high', secondEfforts: false as const },
+    { firstId: 'worker-budget', secondId: 'worker', secondEfforts: { low: 'cheap', 'budget-high': 'deep' } },
+  ])('keeps explicit roles isolated across normalized ID collisions ($firstId / $secondId)', ({ firstId, secondId, secondEfforts }) => {
+    const config = fixture();
+    const first = config.providers.first.models[0];
+    first.id = firstId;
+    first.reasoningEfforts = false;
+    delete first.defaultReasoningEffort;
+    const second = { ...structuredClone(first), recordId: M2, id: secondId, reasoningEfforts: secondEfforts };
+    for (const reverse of [false, true]) {
+      config.providers.first.models = reverse ? [second, first] : [first, second];
+      for (const optedIn of [M1, M2]) {
+        first.nativeRoles = first.recordId === optedIn ? ['orchestrator', 'executor'] : [];
+        second.nativeRoles = second.recordId === optedIn ? ['orchestrator', 'executor'] : [];
+        const result = buildProviderNativeCatalog(config, identities(config));
+        expect(new Set(result.variants.map((variant) => variant.modelRecordId))).toEqual(new Set([M1, M2]));
+        for (const role of ['orchestrators', 'executors'] as const) {
+          const eligible = result.variants.filter((variant) =>
+            result.roles[role].includes(variant.catalogId.replace(/-(low|medium|high|xhigh|max)$/, '')),
+          );
+          expect(new Set(eligible.map((variant) => variant.modelRecordId))).toEqual(new Set([optedIn]));
+        }
+        for (const variant of result.variants) {
+          expect(resolveProviderNativeVariant(result, variant.identityName)).toBe(variant);
+          const legacy = `custom-${variant.modelRecordId}${variant.effort === undefined ? '' : `-${variant.effort}`}`;
+          expect(resolveProviderNativeVariant(result, legacy)).toBe(variant);
+        }
+      }
+    }
+  });
+
+  it.each(['model-disabled', 'provider-disabled', 'provider-unavailable'] as const)(
+    'keeps readable selectors stable when a conflicting record becomes %s or configuration is reordered',
+    (mode) => {
+      const config = fixture();
+      const template = config.providers.first;
+      const models = ['worker', 'worker-high', 'worker-high-p'].map((id, index) => ({
+        ...structuredClone(template.models[0]),
+        recordId: [M1, M2, M3][index],
+        id,
+        name: id,
+        reasoningEfforts: false as const,
+      }));
+      for (const model of models) delete model.defaultReasoningEffort;
+      config.providers = {
+        blocking: { ...structuredClone(template), models: [models[0]] },
+        p: { ...structuredClone(template), recordId: P2, models: models.slice(1) },
+      };
+      const allocated = identities(config);
+      const original = buildProviderNativeCatalog(config, allocated);
+      expect(original.variants.map(({ catalogId }) => catalogId)).toEqual([family, `custom-${M2}`, 'worker-high-p']);
+      const selectors = original.variants.slice(1).map(({ catalogId, modelRecordId }) => ({ catalogId, modelRecordId }));
+      for (const reordered of [false, true]) {
+        const changed = structuredClone(config);
+        if (mode === 'model-disabled') changed.providers.blocking.models[0].enabled = false;
+        if (mode === 'provider-disabled') changed.providers.blocking.enabled = false;
+        if (mode === 'provider-unavailable') changed.providers.blocking.baseURL = ' ';
+        if (reordered) {
+          changed.providers.p.models.reverse();
+          changed.providers = { p: changed.providers.p, blocking: changed.providers.blocking };
+        }
+        const result = buildProviderNativeCatalog(changed, allocated);
+        expect(result.variants.map(({ catalogId }) => catalogId)).toEqual(selectors.map(({ catalogId }) => catalogId));
+        for (const { catalogId, modelRecordId } of selectors) {
+          expect(resolveProviderNativeVariant(result, catalogId)?.modelRecordId).toBe(modelRecordId);
+          expect(resolveProviderNativeVariant(result, `models/${catalogId}`)?.modelRecordId).toBe(modelRecordId);
+        }
+        expect(resolveProviderNativeVariant(result, family)).toBeUndefined();
+      }
+      config.providers = { p: config.providers.p, blocking: config.providers.blocking };
+      config.providers.p.models.reverse();
+      const reordered = buildProviderNativeCatalog(config, allocated);
+      expect(reordered.catalog).toEqual(original.catalog);
+      expect(reordered.roles).toEqual(original.roles);
+      expect(reordered.variants.map(({ catalogId }) => catalogId)).toEqual(original.variants.map(({ catalogId }) => catalogId));
+      const { blocking, p } = config.providers;
+      config.providers = { renamed: p, blocking };
+      expect(buildProviderNativeCatalog(config, allocated).catalog).toEqual(original.catalog);
+    },
+  );
+
+  it('keeps old UUID selectors owned when another model uses one as its natural readable ID', () => {
+    const config = fixture();
+    const first = config.providers.first.models[0];
+    first.id = 'worker';
+    first.reasoningEfforts = false;
+    delete first.defaultReasoningEffort;
+    const second = { ...structuredClone(first), recordId: M2, id: 'worker-high' };
+    config.providers.first.models.push(second);
+    const original = buildProviderNativeCatalog(config, identities(config));
+    const old = original.variants.find(({ modelRecordId }) => modelRecordId === M2)!;
+    expect(old.catalogId).toBe(`custom-${M2}`);
+    config.providers.first.models.unshift({ ...structuredClone(first), recordId: M3, id: old.catalogId });
+    const result = buildProviderNativeCatalog(config, identities(config));
+    expect(result.variants.map(({ catalogId }) => catalogId)).toEqual([family, `custom-${M2}`, `custom-${M3}`]);
+    expect(resolveProviderNativeVariant(result, old.catalogId)?.modelRecordId).toBe(M2);
+    expect(resolveProviderNativeVariant(result, `models/${old.catalogId}`)?.modelRecordId).toBe(M2);
+  });
+
+  it.each(['base', 'variant', 'allocator'] as const)(
+    'reserves disabled records and their %s aliases from another readable family',
+    (mode) => {
+      const config = fixture();
+      const first = config.providers.first.models[0];
+      first.enabled = false;
+      const second = {
+        ...structuredClone(first),
+        recordId: M2,
+        id: mode === 'base' ? family : mode === 'variant' ? `${family}-low` : `record-${M1}-low`,
+        reasoningEfforts: false as const,
+        enabled: true,
+      };
+      delete second.defaultReasoningEffort;
+      config.providers.first.models.unshift(second);
+      const result = buildProviderNativeCatalog(config, identities(config));
+      expect(result.variants.map(({ catalogId }) => catalogId)).toEqual([`custom-${M2}`]);
+      expect(resolveProviderNativeVariant(result, second.id)).toBeUndefined();
+      expect(resolveProviderNativeVariant(result, `models/${second.id}`)).toBeUndefined();
+      expect(resolveProviderNativeVariant(result, `custom-${M2}`)?.modelRecordId).toBe(M2);
+    },
+  );
+
+  it('keeps overlapping effort norms within one family readable with every group member intact', () => {
+    const config = fixture();
+    const model = config.providers.first.models[0];
+    model.reasoningEfforts = { budget: 'wire-budget', 'budget-high': 'wire-deep', low: 'wire-low', high: 'wire-high' };
+    const result = buildProviderNativeCatalog(config, identities(config));
+    expect(result.variants.map(({ catalogId }) => catalogId)).toEqual([
+      `${visible}-budget`, `${visible}-budget-high`, `${visible}-low`, `${visible}-high`,
+    ]);
+    expect(Object.keys(result.catalog.groupedModels as object)).toEqual([visible]);
+    expect((result.catalog.groupedModels as Record<string, unknown>)[visible]).toMatchObject({
+      supportedThinkingLevels: ['budget', 'budget-high', 'low', 'high'].map((thinkingSuffix) => ({ thinkingSuffix })),
+      defaultThinkingSuffix: 'high',
+    });
+    expect(result.roles).toEqual({
+      orchestrators: [family, visible, `${visible}-budget`],
+      executors: [family, visible, `${visible}-budget`],
+    });
+    for (const variant of result.variants)
+      expect(resolveProviderNativeVariant(result, `${family}-${variant.effort}`)).toBe(variant);
+    expect(result.diagnostics).toEqual([]);
+  });
+
+  it.each(['worker', 'worker-low'])('skips a custom worker-high when native ID %s owns its normalized role ID', (nativeId) => {
+    const config = fixture();
+    const model = config.providers.first.models[0];
+    model.id = 'worker-high';
+    model.reasoningEfforts = false;
+    delete model.defaultReasoningEffort;
+    const upstream = { models: { [nativeId]: { displayName: 'Official', model: 'MODEL_PLACEHOLDER_M1' } } };
+    const result = buildProviderNativeCatalog(config, identities(config), upstream);
+    expect(result.variants).toEqual([]);
+    expect(result.roles).toEqual({ orchestrators: [], executors: [] });
+    expect(result.catalog).toEqual(upstream);
+    expect(result.diagnostics).toEqual([expect.objectContaining({ code: 'native-id-collision' })]);
+  });
+
+  it('omits a compatibility base role alias when it would opt in an unrelated native model', () => {
+    const config = fixture();
+    const model = config.providers.first.models[0];
+    model.id = 'worker';
+    model.reasoningEfforts = { 'budget-high': 'deep' };
+    model.defaultReasoningEffort = 'budget-high';
+    const upstream = { models: { worker: { displayName: 'Official', model: 'MODEL_PLACEHOLDER_M1' } } };
+    // A different native map key can still carry the overlapping native modelId.
+    const result = buildProviderNativeCatalog(config, identities(config), {
+      models: { official: { ...upstream.models.worker, modelId: 'worker-low' } },
+    });
+    expect(result.variants).toHaveLength(1);
+    expect(result.roles).toEqual({ orchestrators: [family, 'worker-budget'], executors: [family, 'worker-budget'] });
+    expect(result.roles.orchestrators).not.toContain('worker');
+    expect(resolveProviderNativeVariant(result, `${family}-budget-high`)).toBe(result.variants[0]);
+  });
+
+  it('isolates a readable normalized ID from another record UUID role alias', () => {
+    const config = fixture();
+    const optedIn = config.providers.first.models[0];
+    optedIn.reasoningEfforts = false;
+    delete optedIn.defaultReasoningEffort;
+    config.providers.first.models.push({
+      ...structuredClone(optedIn),
+      recordId: M2,
+      id: `${family}-high`,
+      nativeRoles: [],
+    });
+    const result = buildProviderNativeCatalog(config, identities(config));
+    expect(result.variants.map(({ catalogId }) => catalogId)).toEqual([family, `custom-${M2}`]);
+    expect(result.roles).toEqual({ orchestrators: [family], executors: [family] });
+    expect(resolveProviderNativeVariant(result, family)?.modelRecordId).toBe(M1);
+    for (const role of ['orchestrators', 'executors'] as const) {
+      const eligible = result.variants.filter((variant) =>
+        result.roles[role].includes(variant.catalogId.replace(/-(low|medium|high|xhigh|max)$/, '')),
+      );
+      expect(eligible.map((variant) => variant.modelRecordId)).toEqual([M1]);
+    }
+  });
+
   it('accepts the legacy empty off mapping as omission and preserves a nonempty off wire value', () => {
     const config = fixture();
     config.providers.first.models[0].reasoningEfforts = { off: '' };
@@ -255,7 +520,7 @@ describe('provider native effort catalog', () => {
     config.providers.first.models[0].reasoningEfforts = { high: 'expensive', low: 'cheap' };
     config.providers.first.models[0].defaultReasoningEffort = 'medium';
     const result = buildProviderNativeCatalog(config, identities(config));
-    const group = (result.catalog.groupedModels as Record<string, Record<string, unknown>>)[family];
+    const group = (result.catalog.groupedModels as Record<string, Record<string, unknown>>)[visible];
     expect(group.defaultThinkingSuffix).toBe('high');
     expect(group.supportedThinkingLevels).toEqual([
       { thinkingSuffix: 'high', thinkingDisplayName: 'High' },
@@ -273,7 +538,7 @@ describe('provider native effort catalog', () => {
     expect(sortIds(result)).toEqual([`${visible}-low`]);
     expect(result.roles.executors).toEqual([family, visible]);
     expect(resolveProviderNativeVariant(result, `${visible}-high`)).toBeUndefined();
-    expect((result.catalog.groupedModels as Record<string, unknown>)[family]).toMatchObject({
+    expect((result.catalog.groupedModels as Record<string, unknown>)[visible]).toMatchObject({
       supportedThinkingLevels: [{ thinkingSuffix: 'low', thinkingDisplayName: 'Low' }],
       defaultThinkingSuffix: 'low',
     });
@@ -367,8 +632,8 @@ describe('provider native effort catalog', () => {
     expect(result.catalog).toMatchObject({ defaultAgentModelId: 'native', futureMetadata: upstream.futureMetadata });
     expect((result.catalog.groupedModels as Record<string, unknown>).native).toEqual(upstream.groupedModels.native);
     expect((result.catalog.grouped_models as Record<string, unknown>).legacy).toEqual(upstream.grouped_models.legacy);
-    expect((result.catalog.grouped_models as Record<string, unknown>)[family]).toEqual(
-      (result.catalog.groupedModels as Record<string, unknown>)[family],
+    expect((result.catalog.grouped_models as Record<string, unknown>)[visible]).toEqual(
+      (result.catalog.groupedModels as Record<string, unknown>)[visible],
     );
     expect(sortIds(result)).toEqual(['native', `${visible}-low`, `${visible}-high`]);
     expect((result.catalog.agentModelSorts as { private: number }[])[0].private).toBe(4);
@@ -382,7 +647,67 @@ describe('provider native effort catalog', () => {
     expect({ config, allocated, upstream }).toEqual(before);
   });
 
-  it.each(['model-key', 'family-key', 'snake-group-key', 'array-name', 'numeric-enum', 'named-enum'] as const)(
+  it.each(['gemini-pro-coordinator', 'gemini-pro-orchestrator', 'gemini-pro-orchestrator-fast'])(
+    'keeps the reserved upstream ID %s out of native coordinator rows',
+    (upstreamId) => {
+      const config = fixture();
+      const model = config.providers.first.models[0];
+      model.id = upstreamId;
+      const result = buildProviderNativeCatalog(config, identities(config));
+      const base = `custom-${upstreamId}`;
+      expect(Object.keys(modelMap(result))).toEqual([`${base}-low`, `${base}-high`]);
+      expect(Object.keys(result.catalog.groupedModels as object)).toEqual([base]);
+      for (const variant of result.variants) {
+        const id = variant.catalogId;
+        expect(
+          id === 'gemini-pro-coordinator' ||
+            id === 'gemini-pro-orchestrator' ||
+            id.startsWith('gemini-pro-orchestrator-'),
+        ).toBe(false);
+        expect(resolveProviderNativeVariant(result, `${family}-${variant.effort}`)).toBe(variant);
+        expect(variant.model.id).toBe(upstreamId);
+      }
+      expect(result.roles).toEqual({ orchestrators: [family, base], executors: [family, base] });
+    },
+  );
+
+  it.each([
+    { upstreamId: 'gemini-pro', effort: 'orchestrator' },
+    { upstreamId: 'gemini-pro', effort: 'orchestrator-fast' },
+    { upstreamId: 'gemini', effort: 'pro-coordinator' },
+  ])('keeps free-form effort $effort from turning $upstreamId into a native coordinator row', ({ upstreamId, effort }) => {
+    const config = fixture();
+    const model = config.providers.first.models[0];
+    model.id = upstreamId;
+    model.reasoningEfforts = { [effort]: 'wire', low: 'cheap' };
+    model.defaultReasoningEffort = effort;
+    const result = buildProviderNativeCatalog(config, identities(config));
+    const base = `custom-${upstreamId}`;
+    expect(Object.keys(result.catalog.groupedModels as object)).toEqual([base]);
+    expect(Object.keys(modelMap(result))).toEqual([`${base}-${effort}`, `${base}-low`]);
+    for (const variant of result.variants) {
+      const id = variant.catalogId;
+      expect(id === 'gemini-pro-coordinator' || id === 'gemini-pro-orchestrator' || id.startsWith('gemini-pro-orchestrator-')).toBe(false);
+      expect(resolveProviderNativeVariant(result, `${family}-${variant.effort}`)).toBe(variant);
+    }
+  });
+
+  it.each([false, true])('preserves UUID routing when a readable model ID equals another record legacy selector (reverse=%s)', (reverse) => {
+    const config = fixture();
+    const first = config.providers.first.models[0];
+    const second = { ...structuredClone(first), recordId: M2, id: `${family}-low`, reasoningEfforts: false as const };
+    delete second.defaultReasoningEffort;
+    config.providers.first.models = reverse ? [second, first] : [first, second];
+    const result = buildProviderNativeCatalog(config, identities(config));
+    expect(result.variants.find((variant) => variant.modelRecordId === M2)?.catalogId).not.toBe(`${family}-low`);
+    for (const variant of result.variants) {
+      const legacy = `custom-${variant.modelRecordId}${variant.effort === undefined ? '' : `-${variant.effort}`}`;
+      expect(resolveProviderNativeVariant(result, legacy)).toBe(variant);
+      expect(resolveProviderNativeVariant(result, variant.catalogId)).toBe(variant);
+    }
+  });
+
+  it.each(['model-key', 'family-key', 'snake-group-key', 'readable-group-key', 'readable-snake-group-key', 'readable-base', 'array-name', 'numeric-enum', 'named-enum'] as const)(
     'does not overwrite or reroute a native owner (%s)',
     (mode) => {
       const config = fixture();
@@ -390,6 +715,9 @@ describe('provider native effort catalog', () => {
       if (mode === 'model-key') upstream = { models: { [`${visible}-low`]: { displayName: 'Official' } } };
       if (mode === 'family-key') upstream = { groupedModels: { [family]: { displayName: 'Official' } } };
       if (mode === 'snake-group-key') upstream = { grouped_models: { [family]: { displayName: 'Official' } } };
+      if (mode === 'readable-group-key') upstream = { groupedModels: { [visible]: { displayName: 'Official' } } };
+      if (mode === 'readable-snake-group-key') upstream = { grouped_models: { [visible]: { displayName: 'Official' } } };
+      if (mode === 'readable-base') upstream = { models: { [visible]: { displayName: 'Official' } } };
       if (mode === 'array-name') upstream = { available_models: [{ name: `models/${visible}-low`, original: true }] };
       if (mode === 'numeric-enum') upstream = { models: { official: { model: 1400 } } };
       if (mode === 'named-enum') upstream = { models: { official: { model: 'MODEL_PLACEHOLDER_M400' } } };
@@ -402,8 +730,11 @@ describe('provider native effort catalog', () => {
       ).toBe(true);
       expect(upstream).toEqual(original);
       if (mode === 'model-key') expect(modelMap(result)[`${visible}-low`]).toEqual({ displayName: 'Official' });
-      if (mode === 'family-key')
-        expect((result.catalog.groupedModels as Record<string, unknown>)[family]).toEqual({ displayName: 'Official' });
+      if (mode === 'family-key' || mode === 'readable-group-key')
+        expect(result.catalog.groupedModels).toEqual(upstream.groupedModels);
+      if (mode === 'snake-group-key' || mode === 'readable-snake-group-key')
+        expect(result.catalog.grouped_models).toEqual(upstream.grouped_models);
+      if (mode === 'readable-base') expect(modelMap(result)[visible]).toEqual({ displayName: 'Official' });
       if (mode === 'array-name') expect(result.catalog.available_models).toContainEqual(original.available_models[0]);
     },
   );

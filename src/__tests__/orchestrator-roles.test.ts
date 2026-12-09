@@ -377,6 +377,8 @@ describe('mergeOrchestratorModelRoles', () => {
       { flags: [{ name: 'orchestrator-model-roles', stringValue: '[]' }] },
       { flags: [{ name: 'orchestrator-model-roles', stringValue: '{"orchestrators":["a"]}' }] },
       { flags: [{ name: 'orchestrator-model-roles', stringValue: '{"orchestrators":"a","executors":[]}' }] },
+      { flags: [{ name: 'orchestrator-model-roles', stringValue: '{"orchestrators":["a",42],"executors":[]}' }] },
+      { flags: [{ name: 'orchestrator-model-roles', stringValue: '{"orchestrators":[],"executors":[null]}' }] },
     ];
     for (const payload of cases) {
       const result = mergeOrchestratorModelRoles(payload, roles);
@@ -605,6 +607,55 @@ describe('Cloud Code /v1internal:listExperiments proxy boundary', () => {
     expect(roles.executors).not.toContain('custom-plain-delta');
     expect(roles.orchestrators).not.toContain('custom-disabled-eps');
     expect(roles.executors).not.toContain('custom-disabled-eps');
+  });
+
+  it('keeps legacy models with native effort suffixes eligible in the 2.39 role menus', async () => {
+    const upstream = await serve((req, res) => {
+      req.resume();
+      req.on('end', () => {
+        res.setHeader('content-type', 'application/json');
+        res.end(JSON.stringify(req.url?.includes('fetchAvailableModels') ? { models: {} } : {
+          flags: [{ name: 'orchestrator-model-roles', stringValue: JSON.stringify({ orchestrators: [], executors: [] }) }],
+        }));
+      });
+    });
+    const proxy = await proxyFixture(upstream, [
+      makeModel('models/planner-high', 'planner-high', { nativeRoles: ['orchestrator'] }),
+      makeModel('models/worker-max', 'worker-max', { nativeRoles: ['executor'] }),
+    ]);
+    const catalog = JSON.parse((await post(`${proxy.url}/v1internal:fetchAvailableModels`)).body.toString()) as {
+      models: Record<string, unknown>;
+    };
+    const experiments = JSON.parse((await post(`${proxy.url}/v1internal:listExperiments`)).body.toString());
+    const roles = JSON.parse(experiments.flags[0].stringValue) as { orchestrators: string[]; executors: string[] };
+    // This is the native role menu's comparison, independent of the publication helper.
+    const eligible = (ids: string[]) => Object.keys(catalog.models).filter((id) =>
+      ids.includes(id.replace(/-(low|medium|high|xhigh|max)$/, '')));
+    expect(eligible(roles.orchestrators)).toEqual(['custom-planner-high']);
+    expect(eligible(roles.executors)).toEqual(['custom-worker-max']);
+  });
+
+  it.each([false, true])('keeps legacy normalized role collisions explicit (both opted in: %s)', async (both) => {
+    const upstream = await serve((req, res) => {
+      req.resume();
+      req.on('end', () => {
+        res.setHeader('content-type', 'application/json');
+        res.end(JSON.stringify(req.url?.includes('fetchAvailableModels') ? { models: {} } : {
+          flags: [{ name: 'orchestrator-model-roles', stringValue: JSON.stringify({ orchestrators: [], executors: [] }) }],
+        }));
+      });
+    });
+    const proxy = await proxyFixture(upstream, [
+      makeModel('models/worker', 'worker', { nativeRoles: both ? ['orchestrator', 'executor'] : ['executor'] }),
+      makeModel('models/worker-high', 'worker-high', { nativeRoles: ['orchestrator', 'executor'] }),
+    ]);
+    const catalog = JSON.parse((await post(`${proxy.url}/v1internal:fetchAvailableModels`)).body.toString());
+    const experiments = JSON.parse((await post(`${proxy.url}/v1internal:listExperiments`)).body.toString());
+    const roles = JSON.parse(experiments.flags[0].stringValue) as { orchestrators: string[]; executors: string[] };
+    const eligible = (ids: string[]) => Object.keys(catalog.models).filter((id) =>
+      ids.includes(id.replace(/-(low|medium|high|xhigh|max)$/, '')));
+    expect(eligible(roles.orchestrators)).toEqual(both ? ['custom-worker', 'custom-worker-high'] : []);
+    expect(eligible(roles.executors)).toEqual(['custom-worker', 'custom-worker-high']);
   });
 
   it('passes missing flag, malformed JSON, and non-200 responses through unchanged', async () => {

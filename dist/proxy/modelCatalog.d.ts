@@ -21,6 +21,8 @@ export interface OrchestratorRoleIds {
     orchestrators: string[];
     executors: string[];
 }
+/** Desktop 2.39 role menus strip this suffix from the complete published modelId. */
+export declare function nativeRoleCatalogId(catalogId: string): string;
 /**
  * Append opted-in custom catalog IDs to the `orchestrator-model-roles` flag in a
  * Cloud Code `ListExperimentsResponse` without touching any other flag or order.

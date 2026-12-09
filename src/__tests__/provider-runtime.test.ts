@@ -118,6 +118,30 @@ describe('provider host runtime catalog and credentials', () => {
     expect(first.reasoningEffortWire).toBe('wire-high');
   });
 
+  it('keeps an executor selector on its own UUID across normalized ID collisions, disablement and reordering', () => {
+    const config = fixture();
+    const [first, second] = config.providers.custom.models;
+    first.id = 'worker'; first.reasoningEfforts = false; delete first.defaultReasoningEffort;
+    second.id = 'worker-high';
+    const third = { recordId: OTHER_MODEL, id: 'worker-high-custom', reasoningEfforts: false as const };
+    config.providers.custom.models.push(third);
+    delete config.providers.other;
+    const instance = runtime(config);
+    const selected = instance.nativeCatalog().variants.find((item) => item.modelRecordId === SECOND)!.catalogId;
+    const execute = (host: ProviderRuntime) => {
+      const model = custom(host.resolve([selected])).model;
+      expect(model.modelRecordId).toBe(SECOND);
+      expect(model.externalModelName).toBe('worker-high');
+    };
+    execute(instance);
+    first.enabled = false; save(config); execute(instance);
+    config.providers.custom.models = [third, second, first]; save(config); execute(instance);
+    config.providers.custom.models = [third, second]; save(config); execute(instance);
+    const recovered = runtime(null); execute(recovered);
+    second.enabled = false; save(config);
+    error(() => recovered.resolve([selected]), /disabled|unavailable/i);
+  });
+
   it('preserves all four explicit protocols and omits the off/no-reasoning wire value', () => {
     const config = fixture(); config.providers.custom.api = 'openai-responses';
     const instance = runtime(config);
@@ -359,9 +383,11 @@ describe('strict legacy aliases and retired native selectors', () => {
   });
 
   it('persists a retired spelling so a model ID change still resolves after a restart', () => {
-    const first = runtime();
+    const initial = fixture();
+    initial.providers.custom.models[0].id = 'upstream-unique';
+    const first = runtime(initial);
     const oldAlias = variant(first.nativeCatalog()).catalogId;
-    const renamed = fixture();
+    const renamed = copy(initial);
     renamed.providers.custom.models[0].id = 'upstream-renamed';
     save(renamed);
     // Republishing retires the previous readable ID and records it for the next process.

@@ -145,6 +145,7 @@ import {
   localModelSlug,
   mergeCloudCodeCatalog,
   mergeOrchestratorModelRoles,
+  nativeRoleCatalogId,
   type OrchestratorRoleIds,
 } from './proxy/modelCatalog';
 import { allocateModelIdentities, ModelIdentity } from './modelIdentity';
@@ -233,7 +234,9 @@ function providerGenerationModel(selectors: unknown[], body?: Record<string, unk
   if (!runtime) return undefined;
   try {
     const nested = body?.request && typeof body.request === 'object' ? body.request as Record<string, unknown> : body;
-    const labels = nested?.labels;
+    // Cloud Code accepts labels on the outer envelope or inside request. Match the
+    // translator's nested-first rule so executor children retain their own cascade identity.
+    const labels = nested?.labels || body?.labels;
     const requestType = typeof body?.requestType === 'string' ? body.requestType :
       typeof body?.request_type === 'string' ? body.request_type : undefined;
     const internal = (require('./providerRuntime') as typeof import('./providerRuntime')).isKnownInternalRequestType(requestType);
@@ -791,13 +794,22 @@ function optedInOrchestratorRoleIds(): OrchestratorRoleIds {
     if (!Array.isArray(roles) || roles.length === 0) continue;
     const identity = identities.get(model.name);
     if (!identity?.placeholderId || !identity.catalogId) continue;
-    if (roles.includes('orchestrator') && !seenOrchestrators.has(identity.catalogId)) {
-      seenOrchestrators.add(identity.catalogId);
-      orchestrators.push(identity.catalogId);
+    const roleId = nativeRoleCatalogId(identity.catalogId);
+    // Legacy records may share a normalized family (worker / worker-high). Only
+    // publish a role when every member explicitly opted in; never widen another record's roles.
+    const members = models.filter((entry) => {
+      const published = identities.get(entry.name);
+      return published?.placeholderId && published.catalogId && nativeRoleCatalogId(published.catalogId) === roleId;
+    });
+    if (roles.includes('orchestrator') && members.every((entry) => entry.nativeRoles?.includes('orchestrator')) &&
+        !seenOrchestrators.has(roleId)) {
+      seenOrchestrators.add(roleId);
+      orchestrators.push(roleId);
     }
-    if (roles.includes('executor') && !seenExecutors.has(identity.catalogId)) {
-      seenExecutors.add(identity.catalogId);
-      executors.push(identity.catalogId);
+    if (roles.includes('executor') && members.every((entry) => entry.nativeRoles?.includes('executor')) &&
+        !seenExecutors.has(roleId)) {
+      seenExecutors.add(roleId);
+      executors.push(roleId);
     }
   }
   return { orchestrators, executors };

@@ -85,6 +85,11 @@ export interface OrchestratorRoleIds {
   executors: string[];
 }
 
+/** Desktop 2.39 role menus strip this suffix from the complete published modelId. */
+export function nativeRoleCatalogId(catalogId: string): string {
+  return catalogId.replace(/-(low|medium|high|xhigh|max)$/, '');
+}
+
 /**
  * Experiment flag that moves the language server's Mendel source from Cloud Code
  * (`/v1internal:listExperiments`, which this proxy can modify) to the AICode gateway
@@ -167,11 +172,12 @@ export function mergeOrchestratorModelRoles(
     return { changed: false, payload: upstream };
   }
   const roleMap = decoded as Record<string, unknown>;
-  if (!Array.isArray(roleMap.orchestrators) || !Array.isArray(roleMap.executors)) {
+  if (!Array.isArray(roleMap.orchestrators) || !roleMap.orchestrators.every((id) => typeof id === 'string') ||
+      !Array.isArray(roleMap.executors) || !roleMap.executors.every((id) => typeof id === 'string')) {
     return { changed: false, payload: upstream };
   }
 
-  const appendUnique = (existing: unknown[], additions: string[]) => {
+  const appendUnique = (existing: string[], additions: string[]) => {
     const seen = new Set(existing);
     const next = [...existing];
     let added = false;

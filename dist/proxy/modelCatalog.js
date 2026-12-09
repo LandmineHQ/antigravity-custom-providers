@@ -6,6 +6,7 @@ exports.catalogModelSlug = catalogModelSlug;
 exports.matchesModelSlug = matchesModelSlug;
 exports.fallbackModelDisplayName = fallbackModelDisplayName;
 exports.catalogDisplayNames = catalogDisplayNames;
+exports.nativeRoleCatalogId = nativeRoleCatalogId;
 exports.mergeOrchestratorModelRoles = mergeOrchestratorModelRoles;
 exports.mergeCloudCodeCatalog = mergeCloudCodeCatalog;
 const node_crypto_1 = require("node:crypto");
@@ -75,6 +76,10 @@ function catalogDisplayNames(models, upstream = {}) {
         labels.set(model.name, label);
     }
     return labels;
+}
+/** Desktop 2.39 role menus strip this suffix from the complete published modelId. */
+function nativeRoleCatalogId(catalogId) {
+    return catalogId.replace(/-(low|medium|high|xhigh|max)$/, '');
 }
 /**
  * Experiment flag that moves the language server's Mendel source from Cloud Code
@@ -155,7 +160,8 @@ function mergeOrchestratorModelRoles(upstream, roles) {
         return { changed: false, payload: upstream };
     }
     const roleMap = decoded;
-    if (!Array.isArray(roleMap.orchestrators) || !Array.isArray(roleMap.executors)) {
+    if (!Array.isArray(roleMap.orchestrators) || !roleMap.orchestrators.every((id) => typeof id === 'string') ||
+        !Array.isArray(roleMap.executors) || !roleMap.executors.every((id) => typeof id === 'string')) {
         return { changed: false, payload: upstream };
     }
     const appendUnique = (existing, additions) => {

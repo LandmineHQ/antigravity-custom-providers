@@ -88,6 +88,19 @@ launch a real language-server process. Automated ASAR fixtures cover this layout
 alongside the older inline-endpoint layout. Live WSL behavior, other operating
 systems and other application versions were not tested in this verification.
 
+## Standalone 2.39 Orchestrator
+
+The Windows standalone 2.39.0 package passes read-only runtime-hook preflight.
+Its native frontend is embedded in the language-server executable. Static inspection
+confirms a server-managed coordinator with **Default** and **Custom** modes; fixed
+custom planner/executor selections require **Custom** and the vendor's settings gates.
+The addon retains the same three hooks and publishes effort groups using the actual
+readable model IDs. Native role suffix normalization, reserved coordinator IDs, and
+child-request cascade labels are covered by local regressions. See the
+[2.39 contract and verification notes](native-orchestrator-2.39.zh.md).
+This establishes static compatibility and mock-provider behavior; authenticated
+GUI orchestration on 2.39.0 has not been verified in this check.
+
 ## Black screen after an update
 
 [Issue #1](https://github.com/vahapogut/antigravity-add-model/issues/1) reports
