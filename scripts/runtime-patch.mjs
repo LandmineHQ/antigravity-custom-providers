@@ -235,28 +235,39 @@ function validateSharedLsArgs(readVendorFile, serverTree, spread) {
     unsupported(defaultsFile, 'baseLsArgs must return a literal args array');
   const elements = helper.body.statements[0].expression.elements;
   const opts = helper.parameters[0].name.text;
-  // The only spread in the inspected helper is its optional legacy CSRF flag.
+  // The only spreads in the inspected helper are `opts.<key> !== undefined ? [flag, value] : []`
+  // for the legacy CSRF token (2.32-2.39) and the optional HTTP server port (2.40+).
+  const OPTIONAL_ARG_SPREADS = { csrfToken: '--csrf_token', httpServerPort: '--http_server_port' };
+  const property = (node, name) =>
+    ts.isPropertyAccessExpression(node) &&
+    ts.isIdentifier(node.expression) &&
+    node.expression.text === opts &&
+    node.name.text === name;
+  const isStringCall = (node, name) =>
+    ts.isCallExpression(node) &&
+    ts.isIdentifier(node.expression) &&
+    node.expression.text === 'String' &&
+    node.arguments.length === 1 &&
+    property(node.arguments[0], name);
+  // The value is either read directly (`opts.csrfToken`) or published as a string
+  // (`String(opts.httpServerPort)`); both forms reference only the gating option.
+  const spreadValueMatches = (key, node) => property(node, key) || isStringCall(node, key);
   for (const element of elements.filter(ts.isSpreadElement)) {
     const value = element.expression;
     const conditional = ts.isParenthesizedExpression(value) && value.expression;
-    const property = (node) =>
-      ts.isPropertyAccessExpression(node) &&
-      ts.isIdentifier(node.expression) &&
-      node.expression.text === opts &&
-      node.name.text === 'csrfToken';
+    const condition = conditional && ts.isConditionalExpression(conditional) && conditional.condition;
+    const key = condition && ts.isBinaryExpression(condition) &&
+      Object.keys(OPTIONAL_ARG_SPREADS).find((name) => property(condition.left, name));
     if (
-      !conditional ||
-      !ts.isConditionalExpression(conditional) ||
-      !ts.isBinaryExpression(conditional.condition) ||
-      !property(conditional.condition.left) ||
-      conditional.condition.operatorToken.kind !== ts.SyntaxKind.ExclamationEqualsEqualsToken ||
-      !ts.isIdentifier(conditional.condition.right) ||
-      conditional.condition.right.text !== 'undefined' ||
+      !key ||
+      condition.operatorToken.kind !== ts.SyntaxKind.ExclamationEqualsEqualsToken ||
+      !ts.isIdentifier(condition.right) ||
+      condition.right.text !== 'undefined' ||
       !ts.isArrayLiteralExpression(conditional.whenTrue) ||
       conditional.whenTrue.elements.length !== 2 ||
       !ts.isStringLiteral(conditional.whenTrue.elements[0]) ||
-      conditional.whenTrue.elements[0].text !== '--csrf_token' ||
-      !property(conditional.whenTrue.elements[1]) ||
+      conditional.whenTrue.elements[0].text !== OPTIONAL_ARG_SPREADS[key] ||
+      !spreadValueMatches(key, conditional.whenTrue.elements[1]) ||
       !ts.isArrayLiteralExpression(conditional.whenFalse) ||
       conditional.whenFalse.elements.length
     )

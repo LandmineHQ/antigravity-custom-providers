@@ -159,6 +159,30 @@ describe('vendor runtime adapter', () => {
     expect(plan.get('dist/languageServer.js')!.toString()).not.toContain('async async');
   });
 
+  // 2.40.0 forwards the optional HTTP server port through a second conditional spread in baseLsArgs.
+  const desktop240LsDefaults = sharedLsDefaults.replace(
+    "    '--app_data_dir', opts.appDataDir,",
+    "    ...(opts.httpServerPort !== undefined ? ['--http_server_port', String(opts.httpServerPort)] : []),\n    '--app_data_dir', opts.appDataDir,",
+  );
+
+  it('accepts the 2.40 optional HTTP server port spread and still forwards the port', () => {
+    expect(() =>
+      fixture({ 'dist/languageServer.js': sharedLsServer, 'dist/lsDefaults.js': desktop240LsDefaults }).plan(),
+    ).not.toThrow();
+    const exports: Record<string, (...args: unknown[]) => string[]> = {};
+    runInNewContext(desktop240LsDefaults, { exports });
+    const args = exports.baseLsArgs({ ideVersion: '2.40.0', httpsServerPort: 60123, httpServerPort: 4321, appDataDir: 'd' });
+    expect(args.filter((arg) => arg === '--http_server_port')).toHaveLength(1);
+    expect(args[args.indexOf('--http_server_port') + 1]).toBe('4321');
+  });
+
+  it('rejects an HTTP server port spread that carries another flag', () => {
+    const tampered = desktop240LsDefaults.replace("'--http_server_port'", "'--api_server_url'");
+    expect(() => fixture({ 'dist/languageServer.js': sharedLsServer, 'dist/lsDefaults.js': tampered }).plan()).toThrow(
+      /UNSUPPORTED_RUNTIME/,
+    );
+  });
+
   it('routes shared-defaults startup through the proxy while preserving env and stdin authentication', async () => {
     const f = serverFixture(sharedLsServer, sharedLsDefaults);
     const result = await f.exports.startLanguageServer(60123, 'fixture-csrf', {

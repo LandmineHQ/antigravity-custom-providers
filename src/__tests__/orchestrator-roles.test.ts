@@ -327,6 +327,43 @@ describe('mergeOrchestratorModelRoles', () => {
     });
   });
 
+  it('keeps enable-orchestrator-model-selection enabled whenever Cloud Code Mendel is pinned', () => {
+    const roleFlag = {
+      name: 'orchestrator-model-roles',
+      stringValue: JSON.stringify({ orchestrators: [], executors: [] }),
+    };
+    const roles = { orchestrators: ['custom-a'], executors: [] };
+    const isGating = (entry: unknown) =>
+      (entry as { name?: string }).name === 'enable-orchestrator-model-selection';
+
+    for (const gate of [
+      { name: 'enable-orchestrator-model-selection', boolValue: false },
+      { name: 'enable-orchestrator-model-selection', bool_value: false },
+      { name: 'enable-orchestrator-model-selection', stringValue: 'false' },
+    ]) {
+      const upstream = { flags: [{ name: 'use-aicode-mendel', boolValue: true }, roleFlag, gate] };
+      const merged = mergeOrchestratorModelRoles(upstream, roles);
+      const flags = (merged.payload as { flags: Record<string, unknown>[] }).flags;
+      const key = Object.keys(gate)[1];
+      expect(flags.find(isGating)).toEqual({ ...gate, [key]: key.startsWith('bool') ? true : 'true' });
+      // The upstream response stays immutable.
+      expect(upstream.flags[2]).toEqual(gate);
+    }
+
+    const absent = mergeOrchestratorModelRoles(
+      { flags: [{ name: 'use-aicode-mendel', boolValue: true }, roleFlag] },
+      roles,
+    );
+    expect((absent.payload as { flags: unknown[] }).flags).toContainEqual({
+      name: 'enable-orchestrator-model-selection',
+      boolValue: true,
+    });
+
+    // Without the AICode switch nothing is pinned, so no gating flag is invented.
+    const unpinned = mergeOrchestratorModelRoles({ flags: [roleFlag] }, roles);
+    expect((unpinned.payload as { flags: unknown[] }).flags.some(isGating)).toBe(false);
+  });
+
   it('appends roles but reports routingPinned=false when the AICode switch is absent or unreadable', () => {
     const roles = { orchestrators: ['custom-a'], executors: [] };
     for (const routingFlag of [undefined, { name: 'use-aicode-mendel', intValue: '1' }]) {

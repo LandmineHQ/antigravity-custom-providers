@@ -96,6 +96,27 @@ export function nativeRoleCatalogId(catalogId: string): string {
  * (which it cannot reach). Only the value of this one flag is normalized.
  */
 const AICODE_MENDEL_FLAG = 'use-aicode-mendel';
+const ORCHESTRATOR_SELECTION_FLAG = 'enable-orchestrator-model-selection';
+
+/**
+ * Ensure `enable-orchestrator-model-selection` stays enabled when pinning Cloud Code Mendel
+ * so Antigravity 2.40+ keeps rendering the Orchestrator Settings UI.
+ */
+function ensureOrchestratorSelectionFlag(flags: unknown[]): unknown[] {
+  const index = flags.findIndex(
+    (entry) => Boolean(entry) && typeof entry === 'object' && !Array.isArray(entry) &&
+      (entry as Record<string, unknown>).name === ORCHESTRATOR_SELECTION_FLAG,
+  );
+  if (index < 0) return [...flags, { name: ORCHESTRATOR_SELECTION_FLAG, boolValue: true }];
+  const flag = flags[index] as Record<string, unknown>;
+  const key = (['boolValue', 'bool_value', 'stringValue', 'string_value'] as const)
+    .find((name) => typeof flag[name] === 'boolean' || typeof flag[name] === 'string');
+  if (!key) return flags;
+  const textual = typeof flag[key] === 'string';
+  const enabled = textual ? String(flag[key]).trim().toLowerCase() === 'true' : flag[key] === true;
+  if (enabled) return flags;
+  return flags.map((entry, at) => (at === index ? { ...flag, [key]: textual ? 'true' : true } : entry));
+}
 
 /**
  * Force `use-aicode-mendel` to false when it is present in boolean or boolean-string form.
@@ -204,10 +225,11 @@ export function mergeOrchestratorModelRoles(
   };
   const roleFlags = root.flags.map((entry, index) => (index === flagIndex ? updatedFlag : entry));
   const routing = pinCloudCodeMendelSource(roleFlags);
+  const finalFlags = routing.pinned ? ensureOrchestratorSelectionFlag(routing.flags) : routing.flags;
   return {
     changed: true,
     routingPinned: routing.pinned,
-    payload: { ...root, flags: routing.flags },
+    payload: { ...root, flags: finalFlags },
   };
 }
 
