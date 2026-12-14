@@ -25,8 +25,14 @@ export declare function appendModelSystemPrompt(body: GeminiBody, systemPrompt: 
  */
 export declare function isAntigravityCompactionRequest(body: GeminiBody): boolean;
 type CompactionEffort = NonNullable<CustomModel['compactionReasoningEffort']>;
+export interface TrimContextOptions {
+    /** Target wire format used to exclude fields its translator never sends. */
+    format?: ApiFormat;
+    /** Upstream model name used to check whether a Responses reasoning token replays. */
+    modelName?: string;
+}
 /** Approximate input budget. Drop whole oldest turns, never half a tool exchange. */
-export declare function trimContext(body: GeminiBody, contextWindow?: number, maxOutputTokens?: number): GeminiBody;
+export declare function trimContext(body: GeminiBody, contextWindow?: number, maxOutputTokens?: number, options?: TrimContextOptions): GeminiBody;
 export declare function applyRequestOptions(payload: Record<string, unknown>, model: CustomModel, format: ApiFormat, stream: boolean, compactionEffort?: CompactionEffort): Record<string, unknown>;
 export declare function parseRetryAfter(value: string | string[] | undefined, now?: number): number;
 export {};

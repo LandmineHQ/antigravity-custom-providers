@@ -101,6 +101,33 @@ child-request cascade labels are covered by local regressions. See the
 This establishes static compatibility and mock-provider behavior; authenticated
 GUI orchestration on 2.39.0 has not been verified in this check.
 
+## Standalone 2.40 optional HTTP listener port
+
+Standalone 2.40 keeps the shared `baseLsArgs` helper but appends an optional
+HTTP listener port next to the CSRF flag:
+
+```js
+...(opts.httpServerPort !== undefined ? ['--http_server_port', String(opts.httpServerPort)] : []),
+...(opts.csrfToken !== undefined ? ['--csrf_token', opts.csrfToken] : []),
+```
+
+Its launcher also passes `httpsServerPort: 0`, so the language server keeps an
+ephemeral HTTPS listener while `httpServerPort` carries the main-process port.
+An adapter that accepted only the CSRF spread refused 2.40 with
+`UNSUPPORTED_RUNTIME: dist/lsDefaults.js: unrecognized spread in baseLsArgs`
+without changing any file.
+
+The inspector accepts exactly these two option/flag pairs. A spread that renames
+its flag, reads a different option, drops the `String(...)` wrapper, adds a
+fallback entry or repeats an optional flag is still refused, and the shared
+module stays byte-for-byte intact.
+
+On 2026-12-12, read-only preflight passed against an installed Windows 2.40.0
+archive (SHA-256 `2b9919d7afadf9209fecbdff9ec967cd601a68fc562a14521ad866a99270e396`).
+Synthetic ASAR fixtures pass check, deployment, reapplication and byte-identical
+restoration for this layout. The installed archive was not deployed in this
+check, and GUI behavior on 2.40.0 remains unverified.
+
 ## Black screen after an update
 
 [Issue #1](https://github.com/vahapogut/antigravity-add-model/issues/1) reports

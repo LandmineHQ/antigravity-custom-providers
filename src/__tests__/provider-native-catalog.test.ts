@@ -773,4 +773,101 @@ describe('provider native effort catalog', () => {
     result = buildProviderNativeCatalog(config, identities(config));
     expect(modelMap(result)[visible].supportedMimeTypes).toEqual({});
   });
+
+  describe('native checkpoint override', () => {
+    const checkpointOf = (entry: Record<string, unknown>) =>
+      JSON.parse(
+        ((entry.modelExperiments as { experiments: Record<string, { stringValue: string }> }).experiments
+          .CASCADE_USE_EXPERIMENT_CHECKPOINTER).stringValue,
+      );
+    function longContext(limits: Record<string, unknown> = {}): ProviderConfig {
+      const config = fixture();
+      const model = config.providers.first.models[0];
+      delete model.reasoningEfforts;
+      delete model.defaultReasoningEffort;
+      Object.assign(model, { contextWindow: 1000000, maxTokens: 128000 }, limits);
+      return config;
+    }
+
+    it('publishes the declared 1M input budget that the language server would otherwise clamp to 256k', () => {
+      const config = longContext();
+      const result = buildProviderNativeCatalog(config, identities(config), { models: {}, availableModels: [] });
+      const entry = modelMap(result)[visible];
+      // The raw catalog keeps the declared window; the override must raise the
+      // checkpoint limit the IDE reads for both the usage readout and compaction.
+      expect(entry).toMatchObject({ maxTokens: 1000000, maxOutputTokens: 128000 });
+      expect(checkpointOf(entry)).toEqual({ maxTokenLimit: 870976 });
+      expect(
+        (result.catalog.availableModels as Record<string, unknown>[]).find((item) => item.name === `models/${visible}`),
+      ).toMatchObject({ inputTokenLimit: 1000000, outputTokenLimit: 128000 });
+    });
+
+    it.each(['low', 'high', 'max'])('keeps the summary route on every effort variant (%s)', (effort) => {
+      const config = longContext({ reasoningEfforts: { [effort]: effort } });
+      const result = buildProviderNativeCatalog(config, identities(config));
+      expect(checkpointOf(modelMap(result)[`${visible}-${effort}`])).toEqual({ maxTokenLimit: 870976 });
+    });
+
+    it('routes the summary to the planner model when a compaction effort is configured', () => {
+      const config = longContext({ compactionReasoningEffort: 'low' });
+      const result = buildProviderNativeCatalog(config, identities(config));
+      expect(checkpointOf(modelMap(result)[visible])).toEqual({
+        useLastPlannerModel: true, maxOutputTokens: 8192, maxTokenLimit: 870976,
+      });
+    });
+
+    it('reserves the native 40k default instead of inventing an output limit', () => {
+      const config = longContext();
+      delete config.providers.first.models[0].maxTokens;
+      const result = buildProviderNativeCatalog(config, identities(config));
+      const entry = modelMap(result)[visible];
+      expect(entry).not.toHaveProperty('maxOutputTokens');
+      expect(checkpointOf(entry)).toEqual({ maxTokenLimit: 958976 });
+    });
+
+    it('omits the override when the built-in checkpoint limit already exceeds the input budget', () => {
+      const config = fixture();
+      const result = buildProviderNativeCatalog(config, identities(config));
+      for (const id of Object.keys(modelMap(result)))
+        expect(modelMap(result)[id]).not.toHaveProperty('modelExperiments');
+    });
+
+    it('keeps the 50k compatibility floor paired with a percentage threshold', () => {
+      const config = fixture();
+      const model = config.providers.first.models[0];
+      model.contextWindow = 85000;
+      model.maxTokens = 8192;
+      model.compactionThresholdPercent = 80;
+      const result = buildProviderNativeCatalog(config, identities(config), { models: {}, availableModels: [] });
+      const entry = modelMap(result)[`${visible}-low`];
+      expect(entry).toMatchObject({ maxTokens: 90000, maxOutputTokens: 8192 });
+      expect(checkpointOf(entry)).toEqual({ tokenThreshold: 68000, maxTokenLimit: 75784 });
+      expect(
+        (result.catalog.availableModels as Record<string, unknown>[]).find((item) => item.name === `models/${visible}-low`),
+      ).toMatchObject({ inputTokenLimit: 85000 });
+    });
+
+    it('does not mutate the configuration it derives the override from', () => {
+      const config = freeze(longContext({ compactionThresholdPercent: 80 }));
+      const snapshot = structuredClone(config);
+      const result = buildProviderNativeCatalog(config, identities(longContext()));
+      expect(checkpointOf(modelMap(result)[visible])).toEqual({ maxTokenLimit: 870976, tokenThreshold: 800000 });
+      expect(config).toEqual(snapshot);
+    });
+
+    it.each([
+      { contextWindow: '1000000' },
+      { maxTokens: 0 },
+      { maxTokens: 1000000 },
+      { compactionThresholdPercent: 9 },
+      { compactionThresholdPercent: 91 },
+    ])('refuses to publish an override from malformed limits: %j', (invalid) => {
+      const config = fixture();
+      const model = config.providers.first.models[0] as unknown as Record<string, unknown>;
+      Object.assign(model, { contextWindow: 1000000, maxTokens: 128000 }, invalid);
+      const result = buildProviderNativeCatalog(config, identities(config));
+      for (const id of Object.keys(modelMap(result)))
+        expect(modelMap(result)[id]).not.toHaveProperty('modelExperiments');
+    });
+  });
 });

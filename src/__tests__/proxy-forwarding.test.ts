@@ -871,6 +871,74 @@ describe('buffered Google metadata forwarding', () => {
     expect(forwarded.request.contents[1].parts).toEqual([{ text: 'Inspect first.', thought: true }]);
   });
 
+  it.each([false, true].flatMap((cloud) => [false, true].map((stream) => ({ cloud, stream }))))(
+    'preserves native tools and repairs imported call signatures (Cloud Code=$cloud, stream=$stream)',
+    async ({ cloud, stream }) => {
+      const signature = Buffer.from(JSON.stringify({
+        kind: 'openai-responses-reasoning-v1', model: 'saved', item: { type: 'reasoning', id: 'rs_a' },
+      })).toString('base64');
+      const history = {
+        contents: [
+          { role: 'user', parts: [{ text: 'Continue.' }] },
+          { role: 'model', parts: [{ functionCall: { name: 'inspect', args: {} }, thoughtSignature: 'google-original' }] },
+          { role: 'user', parts: [{ functionResponse: { name: 'inspect', response: { ok: true } } }] },
+          {
+            role: 'model', parts: [
+              { functionCall: { name: 'default_api:update_steps', args: { steps: [] } }, thoughtSignature: signature },
+              { functionCall: { name: 'inspect', args: {} } },
+            ],
+          },
+          { role: 'user', parts: [
+            { functionResponse: { name: 'default_api:update_steps', response: { ok: true } } },
+            { functionResponse: { name: 'inspect', response: { text: 'file' } } },
+          ] },
+          { role: 'model', parts: [{ functionCall: { name: 'inspect', args: { path: 'next.txt' } } }] },
+          { role: 'user', parts: [{ functionResponse: { name: 'inspect', response: { ok: true } } }] },
+        ],
+        tools: [{ functionDeclarations: [{ name: 'default_api:update_steps' }, { name: 'inspect' }] }],
+        toolConfig: { functionCallingConfig: { mode: 'AUTO' } },
+      };
+      const captured: unknown[] = [];
+      const upstream = await serve(async (request, response) => {
+        const chunks: Buffer[] = [];
+        for await (const chunk of request) chunks.push(Buffer.from(chunk));
+        const bytes = Buffer.concat(chunks);
+        const parsed = JSON.parse(bytes.toString('utf8'));
+        captured.push(parsed);
+        expect(request.headers['content-length']).toBe(String(bytes.length));
+        const payload: {
+          contents: { role?: string; parts: { functionCall?: unknown; thoughtSignature?: string }[] }[];
+        } = cloud ? parsed.request : parsed;
+        // Model the upstream rule: only the first call in each parallel batch needs a signature.
+        const missing = payload.contents.some((content) => {
+          const call = content.role === 'model' && content.parts.find((part) => part.functionCall);
+          return call && !call.thoughtSignature;
+        });
+        if (missing || bytes.includes(Buffer.from(signature))) {
+          response.writeHead(400, { 'Content-Type': 'application/json' });
+          response.end(JSON.stringify({ error: { message: 'Function call is missing a thought_signature' } }));
+          return;
+        }
+        const result = { candidates: [{ content: { role: 'model', parts: [{ text: 'Continued.' }] } }] };
+        const reply = JSON.stringify(cloud ? { response: result } : result);
+        response.writeHead(200, { 'Content-Type': stream ? 'text/event-stream' : 'application/json' });
+        response.end(stream ? `data: ${reply}\n\n` : reply);
+      });
+      const proxy = await fixture(upstream);
+      const route = cloud ? '/v1internal:' : '/v1beta/models/gemini-native:';
+      const input = cloud ? { model: 'gemini-native', project: 'project', request: history } : history;
+      const result = await post(proxy.url + route + (stream ? 'streamGenerateContent?alt=sse' : 'generateContent'),
+        JSON.stringify(input), true);
+      expect(result.status).toBe(200);
+      expect(result.body.toString()).toContain('Continued.');
+      expect(captured).toHaveLength(1);
+      const expected = structuredClone(history);
+      for (const index of [3, 5])
+        Object.assign(expected.contents[index].parts[0], { thoughtSignature: 'skip_thought_signature_validator' });
+      expect(captured[0]).toEqual(cloud ? { model: 'gemini-native', project: 'project', request: expected } : expected);
+    },
+  );
+
   it('reports a failed route lookup without sending generation to an assumed account endpoint', async () => {
     const upstream = await serve((_request, response) => response.end('unexpected generation'));
     const proxy = await fixture(upstream, true, async () => ({

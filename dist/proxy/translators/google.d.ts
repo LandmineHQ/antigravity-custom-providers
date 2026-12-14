@@ -1,9 +1,9 @@
 /**
  * Google AI Studio Translator.
  *
- * Google AI Studio speaks Gemini format natively, so request/response
- * translation is a passthrough. The main addition is SSE streaming chunk
- * parsing and proper endpoint URL handling.
+ * Google AI Studio speaks Gemini format natively, so responses pass through.
+ * Requests retain that format while normalizing replayed thought signatures;
+ * the other additions are SSE parsing and endpoint URL handling.
  */
 interface GeminiPart {
     text?: string;
@@ -16,6 +16,7 @@ interface GeminiPart {
         response: Record<string, unknown>;
     };
     thought?: boolean;
+    thoughtSignature?: string;
     inlineData?: {
         mimeType: string;
         data: string;

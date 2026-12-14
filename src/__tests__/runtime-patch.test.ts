@@ -4,6 +4,8 @@ import os from 'node:os';
 import path from 'node:path';
 import { planRuntimePatch } from '../../scripts/runtime-patch.mjs';
 import {
+  httpSharedLsDefaults,
+  httpSharedLsServer,
   legacySharedLsDefaults,
   legacySharedLsServer,
   sharedLsDefaults,
@@ -196,6 +198,50 @@ describe('vendor runtime adapter', () => {
     );
     expect(result.args).not.toContain('--inference_api_server_url');
     expect(result.args).toContain('--exit_on_stdin_close');
+  });
+
+  // 2.40 adds an optional HTTP listener port, so baseLsArgs returns two conditional spreads.
+  it('routes the 2.40 shared-defaults layout while keeping the optional HTTP port flag', async () => {
+    const f = serverFixture(httpSharedLsServer, httpSharedLsDefaults);
+    const result = await f.exports.startLanguageServer(60123, 'fixture-csrf', { headless: true });
+    for (const flag of ['--api_server_url', '--cloud_code_endpoint', '--inference_api_server_url']) {
+      expect(result.args.filter((arg) => arg === flag)).toHaveLength(1);
+      expect(result.args[result.args.indexOf(flag) + 1]).toBe('http://localhost:61001');
+    }
+    expect(result.args[result.args.indexOf('--http_server_port') + 1]).toBe('60123');
+    expect(result.args).toContain('--enable_sidecars');
+    expect(result.args).not.toContain('--csrf_token');
+    expect(result.args.join(' ')).not.toContain('fixture-csrf');
+  });
+
+  it('inspects the 2.40 shared defaults without editing them or evaluating vendor code', () => {
+    const defaults = `throw new Error('must not execute');\n${httpSharedLsDefaults}`;
+    const f = fixture({ 'dist/languageServer.js': httpSharedLsServer, 'dist/lsDefaults.js': defaults });
+    expect([...f.plan().keys()]).toEqual(['dist/main.js', 'dist/languageServer.js', 'dist/preload.js']);
+  });
+
+  it.each([
+    ['a renamed HTTP port flag', httpSharedLsDefaults.replace("'--http_server_port'", "'--http_port'")],
+    [
+      'an HTTP port value that is not stringified',
+      httpSharedLsDefaults.replace('String(opts.httpServerPort)', 'opts.httpServerPort'),
+    ],
+    [
+      'an HTTP port read from another option',
+      httpSharedLsDefaults.replace('opts.httpServerPort !== undefined', 'opts.httpsServerPort !== undefined'),
+    ],
+    [
+      'an HTTP port branch with a fallback entry',
+      httpSharedLsDefaults.replace(
+        'String(opts.httpServerPort)] : [])',
+        "String(opts.httpServerPort)] : ['--http_server_port', 'fallback'])",
+      ),
+    ],
+    ['a mismatched optional flag', httpSharedLsDefaults.replace("'--http_server_port'", "'--csrf_token'")],
+  ])('rejects the 2.40 shared-defaults layout with %s', (_label, defaults) => {
+    expect(() =>
+      fixture({ 'dist/languageServer.js': httpSharedLsServer, 'dist/lsDefaults.js': defaults }).plan(),
+    ).toThrow('UNSUPPORTED_RUNTIME');
   });
 
   // 2.32 and 2.33 pass the CSRF token through baseLsArgs as two plain entries (#56, #57).

@@ -144,4 +144,80 @@ describe('native IDE compaction thresholds', () => {
     const configured = { ...model, ...limits, compactionThresholdPercent: 80 };
     expect(nativeCatalogCapabilities(configured).maxTokens).toBe(limits.contextWindow);
   });
+
+  describe('language server 256k checkpoint clamp', () => {
+    const longContext = { ...model, contextWindow: 1000000, maxOutputTokens: 128000 };
+    const experiment = (entry: ReturnType<typeof nativeModelExperiments>) =>
+      JSON.parse(entry!.experiments.CASCADE_USE_EXPERIMENT_CHECKPOINTER.stringValue);
+
+    it('replaces the built-in clamp with the declared input budget', () => {
+      // utils.GetCheckpointConfig clamps API_PROVIDER_GOOGLE_GEMINI models to
+      // min(MaxTokens - reserve, 256000); an explicit input budget above that
+      // only exists through this experiment override.
+      expect(nativeCheckpointConfig(longContext)).toEqual({ maxTokenLimit: 870976 });
+      expect(experiment(nativeModelExperiments(longContext))).toEqual({ maxTokenLimit: 870976 });
+      expect(nativeCatalogCapabilities(longContext).maxTokens).toBe(1000000);
+    });
+
+    it('keeps the native summary route while raising the input budget', () => {
+      expect(nativeCheckpointConfig({ ...longContext, compactionReasoningEffort: 'low' })).toEqual({
+        useLastPlannerModel: true, maxOutputTokens: 8192, maxTokenLimit: 870976,
+      });
+      // A partial maxTokenLimit would be valid on its own, so the summary fields
+      // must stay capped by the real output limit.
+      expect(nativeCheckpointConfig({ ...longContext, maxOutputTokens: 4096, compactionReasoningEffort: 'low' })).toEqual({
+        useLastPlannerModel: true, maxOutputTokens: 4096, maxTokenLimit: 994880,
+      });
+    });
+
+    it('combines a percentage threshold with the real budget', () => {
+      expect(nativeCheckpointConfig({ ...longContext, compactionThresholdPercent: 80 })).toEqual({
+        maxTokenLimit: 870976, tokenThreshold: 800000,
+      });
+    });
+
+    it('reserves the native 40k default when the model declares no output limit', () => {
+      const configured = { ...longContext, maxOutputTokens: undefined };
+      expect(nativeCheckpointConfig(configured, { explicitLimitsOnly: true })).toEqual({ maxTokenLimit: 958976 });
+      // The legacy path keeps its 16384 guessed output limit; the catalog path
+      // must never mix that guess with an explicit 1M window.
+      expect(nativeCheckpointConfig(configured)).toEqual({ maxTokenLimit: 982592 });
+    });
+
+    it.each([
+      { contextWindow: undefined },
+      { contextWindow: 200000, maxOutputTokens: 16000 },
+      { contextWindow: 256000, maxOutputTokens: 16000 },
+      { contextWindow: 255999, maxOutputTokens: 16000 },
+    ])('leaves the built-in default in place at or below the clamp: %j', (limits) => {
+      expect(nativeCheckpointConfig({ ...model, ...limits })).toBeUndefined();
+      expect(nativeModelExperiments({ ...model, ...limits })).toBeUndefined();
+    });
+
+    it.each([
+      { maxOutputTokens: 1000000 },
+      { maxOutputTokens: 1000001 },
+      { contextWindow: '1000000' },
+      { contextWindow: Number.POSITIVE_INFINITY },
+      { maxOutputTokens: 0 },
+      { compactionThresholdPercent: 9 },
+      { compactionThresholdPercent: 91 },
+      { compactionThresholdPercent: '80' },
+      { compactionThresholdPercent: Number.NaN },
+    ])('refuses to publish an override from malformed or unusable limits: %j', (invalid) => {
+      const configured = { ...longContext, ...invalid } as unknown as Parameters<typeof nativeCheckpointConfig>[0];
+      expect(nativeCheckpointConfig(configured, { explicitLimitsOnly: true })).toBeUndefined();
+      expect(nativeCheckpointConfig(configured)).toBeUndefined();
+    });
+
+    it('keeps the explicit-limits path free of capability guesses', () => {
+      // detectModelCapabilities still guesses a 1048576 window from the provider
+      // alone; neither path may turn that guess into an override the real endpoint
+      // never confirmed, because the override moves the IDE checkpoint limit.
+      const guessed = { name: 'models/acme-ultra', provider: 'openai' };
+      expect(detectModelCapabilities(guessed).maxTokens).toBe(1048576);
+      expect(nativeCheckpointConfig(guessed)).toBeUndefined();
+      expect(nativeCheckpointConfig(guessed, { explicitLimitsOnly: true })).toBeUndefined();
+    });
+  });
 });

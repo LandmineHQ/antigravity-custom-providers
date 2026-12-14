@@ -1,1 +1,1 @@
-{"version":3,"file":"thoughtSignatures.d.ts","sourceRoot":"","sources":["../../src/proxy/thoughtSignatures.ts"],"names":[],"mappings":"AAEA;;;;;GAKG;AACH,wBAAgB,6BAA6B,CAAC,IAAI,EAAE,MAAM,GAAG,MAAM,GAAG,SAAS,CAgD9E"}
+{"version":3,"file":"thoughtSignatures.d.ts","sourceRoot":"","sources":["../../src/proxy/thoughtSignatures.ts"],"names":[],"mappings":"AASA;;;;;;;;;GASG;AACH,wBAAgB,gCAAgC,CAAC,CAAC,EAAE,IAAI,EAAE,CAAC,GAAG,CAAC,CAgD9D;AAED,+FAA+F;AAC/F,wBAAgB,6BAA6B,CAAC,IAAI,EAAE,MAAM,GAAG,MAAM,GAAG,SAAS,CAc9E"}

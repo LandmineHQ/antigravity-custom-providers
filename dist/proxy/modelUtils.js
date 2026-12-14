@@ -4,7 +4,7 @@
  * Replaces ~9 duplicate regex blocks across proxy.js.
  */
 Object.defineProperty(exports, "__esModule", { value: true });
-exports.NATIVE_DEFAULT_CHECKPOINT_THRESHOLD = exports.COMPACTION_TOKEN_RESERVE = void 0;
+exports.NATIVE_DEFAULT_CHECKPOINT_RESERVE = exports.NATIVE_DEFAULT_CHECKPOINT_MAX_TOKENS = exports.NATIVE_DEFAULT_CHECKPOINT_THRESHOLD = exports.COMPACTION_TOKEN_RESERVE = void 0;
 exports.nativeCheckpointConfig = nativeCheckpointConfig;
 exports.nativeModelExperiments = nativeModelExperiments;
 exports.nativeCatalogCapabilities = nativeCatalogCapabilities;
@@ -13,41 +13,79 @@ exports.detectModelCapabilitiesByName = detectModelCapabilitiesByName;
 /** Extra room for the native checkpoint prompt and a final tool result. */
 exports.COMPACTION_TOKEN_RESERVE = 1024;
 exports.NATIVE_DEFAULT_CHECKPOINT_THRESHOLD = 50000;
+/**
+ * `CheckpointConfig.MaxTokenLimit` the language server applies when the model
+ * declares no override: utils.GetCheckpointConfig clamps every
+ * API_PROVIDER_GOOGLE_GEMINI model to min(MaxTokens - reserve, 256000).
+ * A real input budget above this value is only reachable through the override.
+ */
+exports.NATIVE_DEFAULT_CHECKPOINT_MAX_TOKENS = 256000;
+/** Reserve used by utils.ClampCheckpointConfigForModelInfo when no output limit is known. */
+exports.NATIVE_DEFAULT_CHECKPOINT_RESERVE = 40000;
+function isOptionalPositiveInteger(value) {
+    return value === undefined || (Number.isSafeInteger(value) && value > 0);
+}
 /** Keep the provider's real context/output limits; only change the IDE checkpoint policy. */
-function nativeCheckpointConfig(model) {
+function nativeCheckpointConfig(model, options = {}) {
     const config = {};
-    const cap = detectModelCapabilities(model);
     // The manager can list old hand-edited files before a save validates them.
     // Do not turn malformed capability values into an active native override.
-    if (!Number.isSafeInteger(cap.maxTokens) || !Number.isSafeInteger(cap.maxOutputTokens) ||
-        cap.maxOutputTokens <= 0 || cap.maxTokens <= cap.maxOutputTokens)
+    if (!isOptionalPositiveInteger(model.contextWindow) || !isOptionalPositiveInteger(model.maxOutputTokens))
         return undefined;
+    let contextLimit;
+    let outputLimit;
+    if (options.explicitLimitsOnly) {
+        contextLimit = model.contextWindow;
+        outputLimit = model.maxOutputTokens;
+        if (contextLimit !== undefined && outputLimit !== undefined && contextLimit <= outputLimit)
+            return undefined;
+    }
+    else {
+        const cap = detectModelCapabilities(model);
+        if (!Number.isSafeInteger(cap.maxTokens) || !Number.isSafeInteger(cap.maxOutputTokens) ||
+            cap.maxOutputTokens <= 0 || cap.maxTokens <= cap.maxOutputTokens)
+            return undefined;
+        contextLimit = cap.maxTokens;
+        outputLimit = cap.maxOutputTokens;
+    }
     if (model.compactionReasoningEffort && ['none', 'minimal', 'low', 'medium', 'high', 'xhigh'].includes(model.compactionReasoningEffort)) {
         config.useLastPlannerModel = true;
         // The native default is an 8192-token summary. Its validator rejects a
         // checkpoint config if the selected custom model cannot emit that much.
-        config.maxOutputTokens = Math.min(8192, cap.maxOutputTokens);
+        config.maxOutputTokens = Math.min(8192, outputLimit ?? 8192);
     }
+    const maxTokenLimit = contextLimit === undefined
+        ? undefined
+        : contextLimit - (outputLimit ?? exports.NATIVE_DEFAULT_CHECKPOINT_RESERVE) - exports.COMPACTION_TOKEN_RESERVE;
     const percent = model.compactionThresholdPercent;
     if (percent !== undefined) {
-        const maxTokenLimit = cap.maxTokens - cap.maxOutputTokens - exports.COMPACTION_TOKEN_RESERVE;
-        const tokenThreshold = Math.min(Math.floor(cap.maxTokens * percent / 100), maxTokenLimit);
-        // Validation rejects unusable limits. Older hand-edited files fail closed.
-        if (Number.isSafeInteger(percent) && percent >= 10 && percent <= 90 &&
-            Number.isSafeInteger(model.contextWindow) && Number.isSafeInteger(tokenThreshold) && tokenThreshold >= 1024 &&
-            maxTokenLimit >= exports.NATIVE_DEFAULT_CHECKPOINT_THRESHOLD) {
-            config.maxTokenLimit = maxTokenLimit;
-            // Native IDE independently checks new tokens since the last checkpoint
-            // and total input against these fields. Leaving the old 50k threshold
-            // would still trigger a checkpoint before a larger configured limit.
-            config.tokenThreshold = tokenThreshold;
-        }
+        const tokenThreshold = maxTokenLimit === undefined || contextLimit === undefined
+            ? undefined
+            : Math.min(Math.floor(contextLimit * percent / 100), maxTokenLimit);
+        // Validation rejects unusable limits. Older hand-edited files fail closed,
+        // including the summary fields: a partial override would still be clamped.
+        if (!Number.isSafeInteger(percent) || percent < 10 || percent > 90 ||
+            !Number.isSafeInteger(model.contextWindow) || !Number.isSafeInteger(tokenThreshold) || tokenThreshold < 1024 ||
+            maxTokenLimit === undefined || !Number.isSafeInteger(maxTokenLimit) ||
+            maxTokenLimit < exports.NATIVE_DEFAULT_CHECKPOINT_THRESHOLD)
+            return undefined;
+        config.maxTokenLimit = maxTokenLimit;
+        // Native IDE independently checks new tokens since the last checkpoint
+        // and total input against these fields. Leaving the old 50k threshold
+        // would still trigger a checkpoint before a larger configured limit.
+        config.tokenThreshold = tokenThreshold;
+    }
+    else if (Number.isSafeInteger(model.contextWindow) && maxTokenLimit !== undefined &&
+        Number.isSafeInteger(maxTokenLimit) && maxTokenLimit > exports.NATIVE_DEFAULT_CHECKPOINT_MAX_TOKENS) {
+        // Only a real input budget above the built-in 256k clamp needs the override;
+        // below it the language server already computes a larger or equal limit.
+        config.maxTokenLimit = maxTokenLimit;
     }
     return Object.keys(config).length ? config : undefined;
 }
 /** Shared by the proxy catalog and the sandbox preload's IPC fallback. */
-function nativeModelExperiments(model) {
-    const checkpoint = nativeCheckpointConfig(model);
+function nativeModelExperiments(model, options = {}) {
+    const checkpoint = nativeCheckpointConfig(model, options);
     return checkpoint
         ? { experiments: { CASCADE_USE_EXPERIMENT_CHECKPOINTER: { stringValue: JSON.stringify(checkpoint) } } }
         : undefined;

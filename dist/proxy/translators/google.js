@@ -2,15 +2,16 @@
 /**
  * Google AI Studio Translator.
  *
- * Google AI Studio speaks Gemini format natively, so request/response
- * translation is a passthrough. The main addition is SSE streaming chunk
- * parsing and proper endpoint URL handling.
+ * Google AI Studio speaks Gemini format natively, so responses pass through.
+ * Requests retain that format while normalizing replayed thought signatures;
+ * the other additions are SSE parsing and endpoint URL handling.
  */
 Object.defineProperty(exports, "__esModule", { value: true });
 exports.mapGeminiToGoogle = mapGeminiToGoogle;
 exports.mapGoogleToGemini = mapGoogleToGemini;
 exports.mapGoogleChunkToGemini = mapGoogleChunkToGemini;
 exports.getGoogleApiUrl = getGoogleApiUrl;
+const thoughtSignatures_1 = require("../thoughtSignatures");
 // ─── Request Translation (Passthrough) ────────────────────────────────────
 /**
  * Google AI Studio uses the same Gemini format — just pass through.
@@ -25,7 +26,7 @@ function mapGeminiToGoogle(geminiBody, _modelName) {
     delete body.stream;
     delete body.sessionId;
     delete body.conversationId;
-    return body;
+    return (0, thoughtSignatures_1.normalizeGoogleThoughtSignatures)(body);
 }
 // ─── Response Translation (Passthrough) ───────────────────────────────────
 /**

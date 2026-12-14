@@ -235,32 +235,58 @@ function validateSharedLsArgs(readVendorFile, serverTree, spread) {
     unsupported(defaultsFile, 'baseLsArgs must return a literal args array');
   const elements = helper.body.statements[0].expression.elements;
   const opts = helper.parameters[0].name.text;
-  // The only spread in the inspected helper is its optional legacy CSRF flag.
-  for (const element of elements.filter(ts.isSpreadElement)) {
-    const value = element.expression;
+  // Optional launcher flags are appended through parenthesized conditionals. Only the exact
+  // option/flag pairs the vendor ships are accepted, so an unknown spread still fails closed.
+  const optionalFlags = new Map([
+    ['csrfToken', { flag: '--csrf_token', stringify: false }],
+    ['httpServerPort', { flag: '--http_server_port', stringify: true }],
+  ]);
+  const isOption = (node, name) =>
+    ts.isPropertyAccessExpression(node) &&
+    ts.isIdentifier(node.expression) &&
+    node.expression.text === opts &&
+    node.name.text === name;
+  const spreadFlag = (spread) => {
+    const value = spread.expression;
     const conditional = ts.isParenthesizedExpression(value) && value.expression;
-    const property = (node) =>
-      ts.isPropertyAccessExpression(node) &&
-      ts.isIdentifier(node.expression) &&
-      node.expression.text === opts &&
-      node.name.text === 'csrfToken';
+    if (!ts.isConditionalExpression(conditional)) return undefined;
+    const { condition, whenTrue, whenFalse } = conditional;
     if (
-      !conditional ||
-      !ts.isConditionalExpression(conditional) ||
-      !ts.isBinaryExpression(conditional.condition) ||
-      !property(conditional.condition.left) ||
-      conditional.condition.operatorToken.kind !== ts.SyntaxKind.ExclamationEqualsEqualsToken ||
-      !ts.isIdentifier(conditional.condition.right) ||
-      conditional.condition.right.text !== 'undefined' ||
-      !ts.isArrayLiteralExpression(conditional.whenTrue) ||
-      conditional.whenTrue.elements.length !== 2 ||
-      !ts.isStringLiteral(conditional.whenTrue.elements[0]) ||
-      conditional.whenTrue.elements[0].text !== '--csrf_token' ||
-      !property(conditional.whenTrue.elements[1]) ||
-      !ts.isArrayLiteralExpression(conditional.whenFalse) ||
-      conditional.whenFalse.elements.length
+      !ts.isBinaryExpression(condition) ||
+      condition.operatorToken.kind !== ts.SyntaxKind.ExclamationEqualsEqualsToken ||
+      !ts.isPropertyAccessExpression(condition.left) ||
+      !ts.isIdentifier(condition.left.expression) ||
+      condition.left.expression.text !== opts ||
+      !ts.isIdentifier(condition.right) ||
+      condition.right.text !== 'undefined' ||
+      !ts.isArrayLiteralExpression(whenTrue) ||
+      whenTrue.elements.length !== 2 ||
+      !ts.isStringLiteral(whenTrue.elements[0]) ||
+      !ts.isArrayLiteralExpression(whenFalse) ||
+      whenFalse.elements.length
     )
-      unsupported(defaultsFile, 'unrecognized spread in baseLsArgs');
+      return undefined;
+    const name = condition.left.name.text;
+    const expected = optionalFlags.get(name);
+    const appended = whenTrue.elements[1];
+    if (!expected || whenTrue.elements[0].text !== expected.flag) return undefined;
+    if (expected.stringify) {
+      if (
+        !ts.isCallExpression(appended) ||
+        !ts.isIdentifier(appended.expression) ||
+        appended.expression.text !== 'String' ||
+        appended.arguments.length !== 1 ||
+        !isOption(appended.arguments[0], name)
+      )
+        return undefined;
+    } else if (!isOption(appended, name)) return undefined;
+    return name;
+  };
+  const seenFlags = new Set();
+  for (const element of elements.filter(ts.isSpreadElement)) {
+    const flag = spreadFlag(element);
+    if (!flag || seenFlags.has(flag)) unsupported(defaultsFile, 'unrecognized spread in baseLsArgs');
+    seenFlags.add(flag);
   }
   for (const [flag, constant] of [
     ['--api_server_url', 'LS_API_SERVER_URL'],

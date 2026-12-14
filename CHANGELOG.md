@@ -2,6 +2,14 @@
 
 Release history preserved from the project README. Historical entries describe the behavior of their release; see [compatibility and recovery](docs/compatibility.md) for current installation guidance.
 
+### v2.0.4 — Large-context requests and Standalone 2.40
+
+- Publish each custom model's declared context window through the native per-model checkpoint experiment instead of accepting the language server's built-in 256k limit. Derive the input budget from the declared window and output reserve without inferring unknown model limits; malformed values fail closed. Existing compaction effort and threshold settings retain their semantics.
+- Budget context using the fields that the selected provider translator actually sends. OpenAI Responses history no longer charges discarded reasoning text, replay signatures or non-image attachment bytes against the input budget, which previously caused local HTTP 400 rejections and silently removed older turns well below the provider's real limit. Replayed encrypted reasoning remains counted once for the selected model; OpenAI Chat Completions, Anthropic and Google retain their respective wire behavior.
+- Normalize Google thought signatures for native generations and custom Google providers: remove foreign replay tokens without mutating the stored history, preserve genuine Google signatures, and mark only the first unsigned imported tool call of a batch with Google's compatibility marker. This prevents cross-provider history from producing an invalid native tool-call request.
+- Accept Standalone 2.40's optional `--http_server_port` launcher spread while retaining strict validation of the language-server startup arguments. Read-only preflight passes against the installed Windows 2.40.0 package; check, deployment and byte-identical restoration are covered by fixtures.
+- Update `@electron/asar` to 4.3.4 and refresh the lockfile. Verified locally: TypeScript build, 2,429 tests (three existing skips), lint, integration smoke, deployment preflight and format-aware context-budget simulations.
+
 ### Unreleased — Build-once CI and artifact-driven releases
 
 - CI now builds `dist/` exactly once, fingerprints it and publishes it as an artifact; the 7-platform binary matrix consumes that artifact with `--skip-dist-build` instead of rebuilding, so a release can no longer ship binaries compiled from a different tree than the one the tests ran against.
@@ -11,6 +19,11 @@ Release history preserved from the project README. Historical entries describe t
 - CI triggers narrowed to `main` pushes, pull requests and dispatch, so version tags only start the publish workflow. `src/__tests__/release-pipeline.test.ts` pins the run-resolution contract (newest successful main push, no polling, manual run id, tag peeling).
 - Release packages are staged in `$RUNNER_TEMP` instead of the repository's tracked `assets/` screenshot directory. The first run of the refactored workflow published v2.0.3 with those ten images attached; they were removed from the release and the staging path no longer overlaps any tracked path.
 - Workflow actions moved to majors that run on Node 24, clearing the deprecated Node 20 runtime warning: `checkout@v5`, `setup-node@v5`, `upload-artifact@v6`, `download-artifact@v7`, `configure-pages@v6`, `upload-pages-artifact@v5`, `deploy-pages@v5`. `upload-artifact@v5` and `download-artifact@v6` still default to Node 20, which is why those two go one major further.
+
+### Unreleased — Standalone 2.40 optional HTTP listener port
+
+- Standalone 2.40 appends an optional `--http_server_port` through a second conditional spread in `baseLsArgs`, so `--check` refused it with `UNSUPPORTED_RUNTIME: dist/lsDefaults.js: unrecognized spread in baseLsArgs` before any file changed. The shared-defaults inspector now accepts exactly that option/flag pair and still refuses a renamed flag, a different option, a missing `String(...)` wrapper, a non-empty fallback branch and a repeated optional flag.
+- Read-only preflight passes against the installed Windows 2.40.0 package. Check, deployment, reapplication and byte-identical restoration for this layout are covered by synthetic ASAR fixtures; the installed archive was not deployed, and GUI behavior on 2.40.0 is not verified.
 
 ### Unreleased — Standalone 2.39 Orchestrator compatibility
 

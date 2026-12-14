@@ -1,5 +1,6 @@
 import type { CustomModel } from '../proxy';
 import type { ApiFormat } from '../providers';
+import { decodeResponsesReplayReasoning, isProviderReplaySignature } from './translators/responses';
 
 export interface GeminiBody {
   contents?: { role?: string; parts?: { functionResponse?: unknown; [key: string]: unknown }[] }[];
@@ -226,19 +227,62 @@ function isImageAttachment(field: AttachmentField, attachment: { mimeType?: unkn
   );
 }
 
+export interface TrimContextOptions {
+  /** Target wire format used to exclude fields its translator never sends. */
+  format?: ApiFormat;
+  /** Upstream model name used to check whether a Responses reasoning token replays. */
+  modelName?: string;
+}
+
+const NON_WIRE_FIELDS = ['model', 'modelId', 'model_id', 'stream', 'sessionId', 'conversationId'] as const;
+const FORMAT_STRIPPED_FIELDS = ['labels', 'cachedContent', 'safetySettings'] as const;
+
 /**
  * Blank every image payload on a copy of the part and report how many were found.
  * Tool media is nested in `functionResponse.parts`, so this must recurse; otherwise
  * a base64 screenshot inside a tool result would be billed as raw text.
  */
-function estimatePart(part: Record<string, unknown>): { part: Record<string, unknown>; images: number } {
+function estimatePart(
+  part: Record<string, unknown>,
+  format?: ApiFormat,
+): { part: Record<string, unknown> | undefined; images: number } {
   let images = 0;
   let estimatedPart = part;
+  const clonePart = () => {
+    if (estimatedPart === part) estimatedPart = { ...part };
+  };
+  if (format === 'openai-responses' || format === 'openai' || format === 'anthropic') {
+    if ('thoughtSignature' in estimatedPart) {
+      clonePart();
+      delete estimatedPart.thoughtSignature;
+    }
+  } else if (format === 'google' && isProviderReplaySignature(estimatedPart.thoughtSignature)) {
+    clonePart();
+    delete estimatedPart.thoughtSignature;
+    // A signature-only streaming part becomes empty after its foreign token is removed.
+    if (
+      !(typeof estimatedPart.text === 'string' && estimatedPart.text.length > 0) &&
+      Object.keys(estimatedPart).every((key) => key === 'text' || key === 'thought')
+    )
+      return { part: undefined, images: 0 };
+  }
   for (const field of ['inlineData', 'fileData'] as const) {
-    const attachment = part[field] as { mimeType?: unknown; data?: unknown; fileUri?: unknown } | undefined;
+    const attachment = estimatedPart[field] as { mimeType?: unknown; data?: unknown; fileUri?: unknown } | undefined;
     if (!attachment || typeof attachment !== 'object') continue;
-    if (!isImageAttachment(field, attachment)) continue;
+    if (!isImageAttachment(field, attachment)) {
+      if (field === 'inlineData' && (format === 'openai-responses' || format === 'openai')) {
+        clonePart();
+        delete estimatedPart.inlineData;
+        if (typeof estimatedPart.text !== 'string' || (format === 'openai' && !estimatedPart.text)) {
+          const mimeType = typeof attachment.mimeType === 'string' ? attachment.mimeType : '';
+          const length = typeof attachment.data === 'string' ? attachment.data.length : 0;
+          estimatedPart.text = `[Inline data: ${mimeType}, length: ${length} chars]`;
+        }
+      }
+      continue;
+    }
     images += 1;
+    clonePart();
     estimatedPart = {
       ...estimatedPart,
       [field]: { ...attachment, [field === 'inlineData' ? 'data' : 'fileUri']: '' },
@@ -246,34 +290,186 @@ function estimatePart(part: Record<string, unknown>): { part: Record<string, unk
   }
   const response = estimatedPart.functionResponse as { parts?: unknown } | undefined;
   if (response && typeof response === 'object' && Array.isArray(response.parts)) {
-    const nested = response.parts.map((nestedPart) => {
-      const estimate = estimatePart((nestedPart || {}) as Record<string, unknown>);
+    const nested = response.parts.flatMap((nestedPart) => {
+      if (
+        format === 'openai-responses' &&
+        nestedPart &&
+        typeof nestedPart === 'object' &&
+        !Array.isArray(nestedPart) &&
+        (nestedPart as Record<string, unknown>).thought
+      )
+        return [];
+      if (format && (!nestedPart || typeof nestedPart !== 'object' || Array.isArray(nestedPart))) return [];
+      const estimate = estimatePart((nestedPart || {}) as Record<string, unknown>, format);
       images += estimate.images;
-      return estimate.part;
+      return estimate.part === undefined ? [] : [estimate.part];
     });
+    clonePart();
     estimatedPart = { ...estimatedPart, functionResponse: { ...response, parts: nested } };
   }
   return { part: estimatedPart, images };
 }
 
-function estimateContextTokens(body: GeminiBody): number {
+function estimateContextTokens(body: GeminiBody, options?: TrimContextOptions): number {
+  const format = options?.format;
+  if (!format) {
+    let imageTokens = 0;
+    const estimatedBody = {
+      ...body,
+      contents: body.contents?.map((content) => ({
+        ...content,
+        parts: content.parts?.map((part) => {
+          const estimate = estimatePart(part as Record<string, unknown>);
+          imageTokens += estimate.images * ESTIMATED_IMAGE_TOKENS;
+          return estimate.part;
+        }),
+      })),
+    };
+    return Math.ceil(Buffer.byteLength(JSON.stringify(estimatedBody), 'utf8') / 3) + imageTokens;
+  }
+
   let imageTokens = 0;
-  const estimatedBody = {
-    ...body,
-    contents: body.contents?.map((content) => ({
-      ...content,
-      parts: content.parts?.map((part) => {
-        const estimate = estimatePart(part as Record<string, unknown>);
-        imageTokens += estimate.images * ESTIMATED_IMAGE_TOKENS;
-        return estimate.part;
-      }),
-    })),
+  const replayedResponses = new Set<string>();
+  const estimatedBody: Record<string, unknown> = { ...body };
+  for (const field of NON_WIRE_FIELDS) delete estimatedBody[field];
+  if (format !== 'google') for (const field of FORMAT_STRIPPED_FIELDS) delete estimatedBody[field];
+  const estimateTypedPart = (raw: unknown): Record<string, unknown> | undefined => {
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return undefined;
+    const estimate = estimatePart(raw as Record<string, unknown>, format);
+    imageTokens += estimate.images * ESTIMATED_IMAGE_TOKENS;
+    return estimate.part;
   };
+
+  const instruction = body.systemInstruction;
+  if (instruction && typeof instruction === 'object' && !Array.isArray(instruction)) {
+    const instructionRecord = instruction as { parts?: unknown; [key: string]: unknown };
+    if (Array.isArray(instructionRecord.parts)) {
+      const estimatedParts: Record<string, unknown>[] = [];
+      for (const raw of instructionRecord.parts) {
+        if (format === 'openai-responses') {
+          if (!raw || typeof raw !== 'object' || Array.isArray(raw)) continue;
+          if ((raw as Record<string, unknown>).thought) continue;
+        }
+        const part = estimateTypedPart(raw);
+        if (part !== undefined) estimatedParts.push(part);
+      }
+      estimatedBody.systemInstruction = { ...instructionRecord, parts: estimatedParts };
+    }
+  }
+
+  if (Array.isArray(body.contents)) {
+    const estimatedContents: Record<string, unknown>[] = [];
+    for (const rawContent of body.contents) {
+      if (!rawContent || typeof rawContent !== 'object' || Array.isArray(rawContent)) {
+        estimatedContents.push({ raw: rawContent });
+        continue;
+      }
+      const content = rawContent as Record<string, unknown>;
+      const parts = Array.isArray(content.parts) ? content.parts : undefined;
+      if (!parts) {
+        estimatedContents.push({ ...content });
+        continue;
+      }
+      const hasResults = parts.some(
+        (p) =>
+          p &&
+          typeof p === 'object' &&
+          !Array.isArray(p) &&
+          (p as Record<string, unknown>).functionResponse !== undefined,
+      );
+      const estimatedParts: Record<string, unknown>[] = [];
+      const estimatePartWithoutThought = (record: Record<string, unknown>) => {
+        const copy = { ...record };
+        delete copy.text;
+        delete copy.thought;
+        delete copy.thoughtSignature;
+        const estimate = estimatePart(copy, format);
+        imageTokens += estimate.images * ESTIMATED_IMAGE_TOKENS;
+        if (estimate.part !== undefined) estimatedParts.push(estimate.part);
+      };
+      if (format === 'openai-responses') {
+        const role =
+          content.role === 'model'
+            ? 'assistant'
+            : (typeof content.role === 'string' ? content.role : '') || 'user';
+        if (role === 'system' || role === 'developer') {
+          for (const raw of parts) {
+            if (raw && typeof raw === 'object' && !Array.isArray(raw) && (raw as Record<string, unknown>).thought)
+              continue;
+            const part = estimateTypedPart(raw);
+            if (part !== undefined) estimatedParts.push(part);
+          }
+        } else if (hasResults) {
+          for (const raw of parts) {
+            if (raw && typeof raw === 'object' && !Array.isArray(raw)) {
+              const record = raw as Record<string, unknown>;
+              if (record.thought) {
+                if (record.functionResponse !== undefined) estimatePartWithoutThought(record);
+                continue;
+              }
+            }
+            const part = estimateTypedPart(raw);
+            if (part !== undefined) estimatedParts.push(part);
+          }
+        } else if (role === 'assistant') {
+          for (const raw of parts) {
+            if (raw && typeof raw === 'object' && !Array.isArray(raw) && (raw as Record<string, unknown>).thought) {
+              const signature = (raw as Record<string, unknown>).thoughtSignature;
+              const native = decodeResponsesReplayReasoning(signature, options?.modelName);
+              if (native && typeof signature === 'string' && !replayedResponses.has(signature)) {
+                replayedResponses.add(signature);
+                estimatedParts.push(native);
+              }
+              continue;
+            }
+            const part = estimateTypedPart(raw);
+            if (part !== undefined) estimatedParts.push(part);
+          }
+        } else {
+          for (const raw of parts) {
+            if (raw && typeof raw === 'object' && !Array.isArray(raw) && (raw as Record<string, unknown>).thought)
+              continue;
+            const part = estimateTypedPart(raw);
+            if (part !== undefined) estimatedParts.push(part);
+          }
+        }
+      } else if (format === 'openai' || format === 'anthropic') {
+        for (const raw of parts) {
+          if (
+            hasResults &&
+            raw &&
+            typeof raw === 'object' &&
+            !Array.isArray(raw) &&
+            (raw as Record<string, unknown>).thought
+          ) {
+            const record = raw as Record<string, unknown>;
+            if (record.functionResponse !== undefined) estimatePartWithoutThought(record);
+            continue;
+          }
+          const part = estimateTypedPart(raw);
+          if (part !== undefined) estimatedParts.push(part);
+        }
+      } else {
+        for (const raw of parts) {
+          const part = estimateTypedPart(raw);
+          if (part !== undefined) estimatedParts.push(part);
+        }
+      }
+      if (estimatedParts.length === 0 && parts.length > 0) continue;
+      estimatedContents.push({ ...content, parts: estimatedParts });
+    }
+    estimatedBody.contents = estimatedContents;
+  }
   return Math.ceil(Buffer.byteLength(JSON.stringify(estimatedBody), 'utf8') / 3) + imageTokens;
 }
 
 /** Approximate input budget. Drop whole oldest turns, never half a tool exchange. */
-export function trimContext(body: GeminiBody, contextWindow?: number, maxOutputTokens = 0): GeminiBody {
+export function trimContext(
+  body: GeminiBody,
+  contextWindow?: number,
+  maxOutputTokens = 0,
+  options?: TrimContextOptions,
+): GeminiBody {
   if (!contextWindow) return body;
   const budget = contextWindow - maxOutputTokens;
   const groups: NonNullable<GeminiBody['contents']>[] = [];
@@ -283,12 +479,24 @@ export function trimContext(body: GeminiBody, contextWindow?: number, maxOutputT
     groups[groups.length - 1].push(content);
   }
   const result = { ...body, contents: groups.flat() };
-  while (estimateContextTokens(result) > budget && groups.length > 1) {
+  while (estimateContextTokens(result, options) > budget && groups.length > 1) {
     groups.shift();
     result.contents = groups.flat();
   }
-  if (estimateContextTokens(result) > budget)
-    throw new Error('The latest turn, system instructions and tools exceed the configured contextWindow.');
+  const estimatedInputTokens = estimateContextTokens(result, options);
+  if (estimatedInputTokens > budget) {
+    const advice =
+      estimatedInputTokens <= contextWindow && maxOutputTokens > 0
+        ? 'Reduce the maximum output token setting (maxTokens/maxOutputTokens) to leave more room for input, or shorten the input.'
+        : 'Shorten the input or use a model with a larger supported context window; lowering the output limit alone cannot fit this input.';
+    throw new Error(
+      'The latest turn (including tool calls/results), system instructions and tool definitions exceed the available input budget after removing older turns: ' +
+        `estimated input tokens=${estimatedInputTokens}, available input tokens=${budget} ` +
+        `(contextWindow=${contextWindow} minus reserved output tokens=${maxOutputTokens}), ` +
+        `over budget by ${estimatedInputTokens - budget} tokens. ${advice} ` +
+        'Token counts are local estimates; this request has not been sent to the upstream provider.',
+    );
+  }
   return result;
 }
 

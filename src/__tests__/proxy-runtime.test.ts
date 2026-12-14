@@ -1344,6 +1344,63 @@ describe('real upstream HTTP routing', () => {
     expect(getProxyMetrics().active).toBe(0);
   });
 
+  it.each(['google', 'google-cloudcode'].flatMap((provider) => [false, true].map((stream) => ({ provider, stream }))))(
+    'repairs imported tool history for $provider (stream=$stream) and preserves returned signatures',
+    async ({ provider, stream }) => {
+      const input: GeminiBody = {
+        contents: [
+          { role: 'user', parts: [{ text: 'Continue.' }] },
+          { role: 'model', parts: [{ functionCall: { name: 'default_api:update_steps', args: { steps: [] } } }] },
+          { role: 'user', parts: [{ functionResponse: { name: 'default_api:update_steps', response: { ok: true } } }] },
+        ],
+        tools: [{ functionDeclarations: [{ name: 'default_api:update_steps' }, { name: 'inspect' }] }],
+        toolConfig: { functionCallingConfig: { mode: 'AUTO' } },
+      };
+      const snapshot = structuredClone(input);
+      const parts = [
+        { functionCall: { name: 'inspect', args: {} }, thoughtSignature: 'google-returned-signature' },
+        { functionCall: { name: 'inspect', args: { path: 'b.txt' } } },
+        { text: '', thoughtSignature: 'google-final-signature' },
+      ];
+      const captured: Record<string, unknown>[] = [];
+      const upstream = await serve(async (req, res) => {
+        const request = await body(req);
+        captured.push(request);
+        const payload = provider === 'google-cloudcode' ? request.request : request;
+        if (!payload.contents[1].parts[0].thoughtSignature) {
+          res.writeHead(400);
+          res.end(JSON.stringify({ error: { message: 'Function call is missing a thought_signature' } }));
+          return;
+        }
+        const result = { candidates: [{ content: { role: 'model', parts }, finishReason: 'STOP' }] };
+        const reply = provider === 'google-cloudcode' ? { response: result } : result;
+        res.setHeader('Content-Type', stream ? 'text/event-stream' : 'application/json');
+        if (stream) sse(res, reply);
+        else res.write(JSON.stringify(reply));
+        res.end();
+      });
+      const selected = model(upstream, {
+        provider,
+        ...(provider === 'google-cloudcode' ? { googleAccounts: [{ id: 'signature-fixture', accessToken: 'fixture-token' }] } : {}),
+      });
+      const url = await serve((_req, res) => {
+        void runCustomModelRequest(res, selected, input, stream, [selected], false);
+      });
+      const response = await fetch(url);
+      expect(response.status).toBe(200);
+      const value = stream
+        ? JSON.parse((await response.text()).split('\n').find((line) => line.startsWith('data: '))!.slice(6))
+        : await response.json();
+      expect(value.candidates[0].content.parts).toEqual(parts);
+      expect(captured).toHaveLength(1);
+      const sent = provider === 'google-cloudcode' ? captured[0].request : captured[0];
+      const expected = structuredClone(snapshot);
+      expected.contents![1].parts![0].thoughtSignature = 'skip_thought_signature_validator';
+      expect(sent).toMatchObject(expected);
+      expect(input).toEqual(snapshot);
+    },
+  );
+
   it.each([429, 503])(
     'switches Google Cloud Code accounts after HTTP %s before output, wrapping and unwrapping the response',
     async (status) => {

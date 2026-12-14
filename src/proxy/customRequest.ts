@@ -405,7 +405,10 @@ export async function runCustomModelRequest(
               format === 'google'
                 ? prompted
                 : omitUnsupportedToolImages(prompted, detectModelCapabilities(model).supportsImages);
-            const body = trimContext(guardedBody, model.contextWindow, outputBudget);
+            const body = trimContext(guardedBody, model.contextWindow, outputBudget, {
+              format,
+              modelName: externalName,
+            });
             const effectiveModel = outputBudget ? { ...model, maxOutputTokens: outputBudget } : model;
             payload = applyRequestOptions(
               registry.translateRequest(model.provider, body, externalName, format, stateKey) as Record<

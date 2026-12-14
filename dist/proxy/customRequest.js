@@ -406,7 +406,10 @@ async function runCustomModelRequest(res, primary, originalBody, isStream, allMo
                         const guardedBody = format === 'google'
                             ? prompted
                             : (0, images_1.omitUnsupportedToolImages)(prompted, (0, modelUtils_1.detectModelCapabilities)(model).supportsImages);
-                        const body = (0, requestOptions_1.trimContext)(guardedBody, model.contextWindow, outputBudget);
+                        const body = (0, requestOptions_1.trimContext)(guardedBody, model.contextWindow, outputBudget, {
+                            format,
+                            modelName: externalName,
+                        });
                         const effectiveModel = outputBudget ? { ...model, maxOutputTokens: outputBudget } : model;
                         payload = (0, requestOptions_1.applyRequestOptions)(registry.translateRequest(model.provider, body, externalName, format, stateKey), effectiveModel, format, isStream, compactionEffort);
                         const target = cloudCode || model.rawUrl

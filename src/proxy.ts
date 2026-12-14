@@ -964,8 +964,8 @@ function forwardToGoogle(
   // Incoming request bodies have already been buffered and decoded by Node.
   // Never replay their chunked wire framing together with a content length.
   const isGeneration = req.url!.includes('generateContent') || req.url!.includes('streamGenerateContent');
-  // A native generation replays history that a saved provider wrote; the signature this proxy
-  // invented for its own reasoning replay must not reach Google.
+  // History from another provider cannot replay its opaque reasoning token to Google.
+  // Keep genuine Google signatures and repair the first unsigned call of each imported batch.
   const outboundBody = isGeneration ? (stripProviderReplaySignatures(reqBody) ?? reqBody) : reqBody;
   headers['content-length'] = String(outboundBody.length);
 

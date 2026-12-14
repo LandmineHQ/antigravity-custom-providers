@@ -69,15 +69,20 @@ function signature(item: Json, model?: string): string | undefined {
   const data = JSON.stringify({ kind: SIGNATURE_KIND, model, item: native });
   return data.length <= MAX_TEXT ? Buffer.from(data).toString('base64') : undefined;
 }
-function replayItem(value: unknown, model: string): Json | undefined {
+/** Decode a proxy-invented Responses reasoning token if it replays for this model. */
+export function decodeResponsesReplayReasoning(value: unknown, model?: string): Json | undefined {
   if (typeof value !== 'string' || value.length > MAX_TEXT * 2) return undefined;
   try {
     const decoded = object(JSON.parse(Buffer.from(value, 'base64').toString('utf8')));
-    if (decoded?.kind !== SIGNATURE_KIND || (decoded.model && decoded.model !== model)) return undefined;
+    if (decoded?.kind !== SIGNATURE_KIND || (model !== undefined && decoded.model && decoded.model !== model))
+      return undefined;
     return reasoningItem(decoded.item);
   } catch {
     return undefined;
   }
+}
+function replayItem(value: unknown, model: string): Json | undefined {
+  return decodeResponsesReplayReasoning(value, model);
 }
 /**
  * True when this `thoughtSignature` is the opaque token this proxy invents so an OpenAI Responses

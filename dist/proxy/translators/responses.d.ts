@@ -48,6 +48,8 @@ export interface ResponsesRequestBody extends Json {
     tools?: Json[];
     reasoning?: Json;
 }
+/** Decode a proxy-invented Responses reasoning token if it replays for this model. */
+export declare function decodeResponsesReplayReasoning(value: unknown, model?: string): Json | undefined;
 /**
  * True when this `thoughtSignature` is the opaque token this proxy invents so an OpenAI Responses
  * reasoning item survives in Gemini-shaped history. Google validates the signatures it issued and

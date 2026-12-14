@@ -4,6 +4,7 @@ exports.readableFamilyId = readableFamilyId;
 exports.enumerateNativeVariants = enumerateNativeVariants;
 exports.buildProviderNativeCatalog = buildProviderNativeCatalog;
 exports.resolveProviderNativeVariant = resolveProviderNativeVariant;
+const modelUtils_1 = require("./proxy/modelUtils");
 const modelCatalog_1 = require("./proxy/modelCatalog");
 const EFFORT_LABELS = {
     off: 'Off',
@@ -347,14 +348,41 @@ function buildProviderNativeCatalog(config, identities, upstream = {}) {
             supportsVideo: false,
             supportedMimeTypes: mimeTypes(spec.model),
         };
+        // The native checkpoint override is the only way past the language server's
+        // built-in 256k clamp, and it must be derived from the declared window alone:
+        // a provider/name fallback here would publish an override for a model whose
+        // real limit is unknown. Malformed hand-edited fields stay visible to
+        // nativeCheckpointConfig so it fails closed instead of guessing.
+        const checkpointModel = {
+            name: spec.model.name ?? spec.model.id,
+            provider: spec.provider.api,
+            externalModelName: spec.model.id,
+            contextWindow: spec.model.contextWindow,
+            maxOutputTokens: spec.model.maxTokens,
+            compactionReasoningEffort: spec.model.compactionReasoningEffort,
+            compactionThresholdPercent: spec.model.compactionThresholdPercent,
+        };
+        const checkpoint = (0, modelUtils_1.nativeCheckpointConfig)(checkpointModel, { explicitLimitsOnly: true });
+        const modelExperiments = (0, modelUtils_1.nativeModelExperiments)(checkpointModel, { explicitLimitsOnly: true });
+        // IDE 2.5.5 checks its own 50k threshold / 40k reserve before it reads the
+        // override, so a raised threshold needs the matching catalog floor.
+        const advertisedMaxTokens = spec.model.contextWindow === undefined
+            ? undefined
+            : checkpoint?.tokenThreshold !== undefined &&
+                checkpoint.maxTokenLimit !== undefined &&
+                checkpoint.maxTokenLimit >= modelUtils_1.NATIVE_DEFAULT_CHECKPOINT_THRESHOLD
+                ? Math.max(spec.model.contextWindow, modelUtils_1.NATIVE_DEFAULT_CHECKPOINT_THRESHOLD +
+                    Math.max(modelUtils_1.NATIVE_DEFAULT_CHECKPOINT_RESERVE, spec.model.maxTokens ?? 0))
+                : spec.model.contextWindow;
         entries.push({
             slug: spec.catalogId,
             mapEntry: {
                 displayName,
                 ...capabilities,
                 recommended: true,
-                ...(spec.model.contextWindow === undefined ? {} : { maxTokens: spec.model.contextWindow }),
+                ...(advertisedMaxTokens === undefined ? {} : { maxTokens: advertisedMaxTokens }),
                 ...(spec.model.maxTokens === undefined ? {} : { maxOutputTokens: spec.model.maxTokens }),
+                ...(modelExperiments === undefined ? {} : { modelExperiments }),
                 tokenizerType: 'LLAMA_WITH_SPECIAL',
                 model: allocated.id,
                 apiProvider: 'API_PROVIDER_GOOGLE_GEMINI',
