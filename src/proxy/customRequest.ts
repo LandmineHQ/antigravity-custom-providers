@@ -408,6 +408,18 @@ export async function runCustomModelRequest(
             const body = trimContext(guardedBody, model.contextWindow, outputBudget, {
               format,
               modelName: externalName,
+              ...(format === 'openai-responses'
+                ? {
+                    estimatePayload: (candidate: GeminiBody) =>
+                      registry.translateRequest(
+                        model.provider,
+                        candidate,
+                        externalName,
+                        format,
+                        stateKey,
+                      ) as Record<string, unknown>,
+                  }
+                : {}),
             });
             const effectiveModel = outputBudget ? { ...model, maxOutputTokens: outputBudget } : model;
             payload = applyRequestOptions(

@@ -409,6 +409,11 @@ async function runCustomModelRequest(res, primary, originalBody, isStream, allMo
                         const body = (0, requestOptions_1.trimContext)(guardedBody, model.contextWindow, outputBudget, {
                             format,
                             modelName: externalName,
+                            ...(format === 'openai-responses'
+                                ? {
+                                    estimatePayload: (candidate) => registry.translateRequest(model.provider, candidate, externalName, format, stateKey),
+                                }
+                                : {}),
                         });
                         const effectiveModel = outputBudget ? { ...model, maxOutputTokens: outputBudget } : model;
                         payload = (0, requestOptions_1.applyRequestOptions)(registry.translateRequest(model.provider, body, externalName, format, stateKey), effectiveModel, format, isStream, compactionEffort);

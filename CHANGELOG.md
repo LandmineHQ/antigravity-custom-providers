@@ -2,6 +2,12 @@
 
 Release history preserved from the project README. Historical entries describe the behavior of their release; see [compatibility and recovery](docs/compatibility.md) for current installation guidance.
 
+### v2.0.5 — Wire-format input budgeting
+
+- Estimate input tokens for OpenAI Responses requests from the actual translated payload (`input`, `instructions`, `tools`, `tool_choice`) rather than Gemini envelope metadata, and exclude output-control fields from the input budget. Wire tools and instructions remain counted, replay `encrypted_content` is counted, and images use the fixed per-image estimate instead of base64 length.
+- Weight ASCII text at 3.5 bytes/token and non-ASCII Unicode bytes at 2 bytes/token, add small per-item/protocol allowances and a 2% ceiling. This addresses the systematic overestimate of the old `/3` divisor on English and code-heavy histories: in a logged request, the proxy estimated 618,080 input tokens while the last successful upstream prompt was 547,958 tokens, causing a local HTTP 400 before the provider received it. Genuine over-budget payloads still drop oldest complete turns or fail closed, and CJK/emoji content is not underestimated.
+- Existing three-argument budget checks and other provider formats keep their prior calculations; malformed or missing declarations retain their previous fail-closed behavior.
+
 ### v2.0.4 — Large-context requests and Standalone 2.40
 
 - Publish each custom model's declared context window through the native per-model checkpoint experiment instead of accepting the language server's built-in 256k limit. Derive the input budget from the declared window and output reserve without inferring unknown model limits; malformed values fail closed. Existing compaction effort and threshold settings retain their semantics.

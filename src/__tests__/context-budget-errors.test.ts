@@ -1,7 +1,7 @@
 import { afterAll, afterEach, describe, expect, it, vi } from 'vitest';
 import * as http from 'node:http';
 import { trimContext, type GeminiBody } from '../proxy/requestOptions';
-import { mapResponsesToGemini } from '../proxy/translators/responses';
+import { mapGeminiToResponses, mapResponsesToGemini } from '../proxy/translators/responses';
 import { runCustomModelRequest, stopCustomRequests } from '../proxy/customRequest';
 import { stopCleanupInterval } from '../proxy/shared';
 import type { CustomModel } from '../proxy';
@@ -335,6 +335,154 @@ describe('format-aware context budgeting', () => {
       ],
     };
     expect(() => trimContext(genuineBody, 2_000, 500, { format: 'google' })).toThrow(/latest turn/);
+  });
+
+  it('budgets OpenAI Responses requests from the actual translated payload instead of Gemini metadata wrappers', async () => {
+    const estimatePayload = (body: GeminiBody) =>
+      mapGeminiToResponses(body, 'deepseek-v4.1-flash') as Record<string, unknown>;
+    const hugeDroppedMeta = 'unsent-metadata '.repeat(1500); // 24,000 chars
+    const body: GeminiBody = {
+      systemInstruction: {
+        parts: [{ text: 'System policy.', customMetadata: hugeDroppedMeta }],
+      },
+      contents: [
+        { role: 'user', parts: [{ text: 'first prompt', customMetadata: hugeDroppedMeta }] },
+        {
+          role: 'model',
+          parts: [
+            { text: 'huge unsent thought '.repeat(2000), thought: true, customMetadata: hugeDroppedMeta },
+            { text: 'first answer' },
+            {
+              functionCall: { id: 'call_1', name: 'inspect', args: { path: 'a.txt' } },
+              thoughtSignature: hugeDroppedMeta,
+              customMetadata: hugeDroppedMeta,
+            },
+          ],
+        },
+        {
+          role: 'user',
+          parts: [
+            {
+              functionResponse: { id: 'call_1', name: 'inspect', response: { ok: true } },
+              customMetadata: hugeDroppedMeta,
+            },
+          ],
+        },
+        { role: 'user', parts: [{ text: 'second prompt', customMetadata: hugeDroppedMeta }] },
+      ],
+      extraDebugField: hugeDroppedMeta,
+    };
+    const snapshot = structuredClone(body);
+    const cw = 10_000;
+    const maxOut = 3_840;
+    // Legacy Gemini budgeting rejects because it bills fields that the Responses wire payload never sends.
+    expect(() => trimContext(body, cw, maxOut)).toThrow(/latest turn/);
+    expect(() => trimContext(body, cw, maxOut, { format: 'openai-responses', modelName: 'deepseek-v4.1-flash' })).toThrow(
+      /latest turn/,
+    );
+
+    const trimmed = trimContext(body, cw, maxOut, {
+      format: 'openai-responses',
+      modelName: 'deepseek-v4.1-flash',
+      estimatePayload,
+    });
+    expect(trimmed.contents).toEqual(body.contents);
+    expect(body).toEqual(snapshot);
+    expect(JSON.stringify(mapGeminiToResponses(trimmed, 'deepseek-v4.1-flash'))).not.toContain('unsent-metadata');
+  });
+
+  it('still trims oldest turns or rejects when the real Responses wire payload exceeds the budget', () => {
+    const estimatePayload = (body: GeminiBody) =>
+      mapGeminiToResponses(body, 'deepseek-v4.1-flash') as Record<string, unknown>;
+    const oldTurn = { role: 'user', parts: [{ text: 'old '.repeat(6000) }] };
+    const latest = { role: 'user', parts: [{ text: 'latest' }] };
+    const body: GeminiBody = { contents: [oldTurn, latest] };
+    const trimmed = trimContext(body, 4_000, 1_000, {
+      format: 'openai-responses',
+      modelName: 'deepseek-v4.1-flash',
+      estimatePayload,
+    });
+    expect(trimmed.contents).toEqual([latest]);
+
+    const tooLarge: GeminiBody = { contents: [{ role: 'user', parts: [{ text: 'x'.repeat(60_000) }] }] };
+    expect(() =>
+      trimContext(tooLarge, 4_000, 1_000, {
+        format: 'openai-responses',
+        modelName: 'deepseek-v4.1-flash',
+        estimatePayload,
+      }),
+    ).toThrow(/latest turn/);
+  });
+
+  it('uses content-aware ASCII weights on the wire payload so code-heavy history is not rejected by the /3 divisor', () => {
+    const estimatePayload = (body: GeminiBody) =>
+      mapGeminiToResponses(body, 'deepseek-v4.1-flash') as Record<string, unknown>;
+    // 63,000 ASCII code bytes: /3 => 21,000 > 20,000 budget; weighted /3.5 => ~18,000 + wrappers < 20,000.
+    const code = 'const value = "sample line";\n'.repeat(2100).slice(0, 63_000);
+    const body: GeminiBody = { contents: [{ role: 'user', parts: [{ text: code }] }] };
+    const cw = 100_000;
+    const maxOut = 80_000;
+    expect(() =>
+      trimContext(body, cw, maxOut, { format: 'openai-responses', modelName: 'deepseek-v4.1-flash' }),
+    ).toThrow(/latest turn/);
+    const result = trimContext(body, cw, maxOut, {
+      format: 'openai-responses',
+      modelName: 'deepseek-v4.1-flash',
+      estimatePayload,
+    });
+    expect(result.contents).toEqual(body.contents);
+  });
+
+  it('does not underestimate CJK or emoji content under the content-aware wire estimate', () => {
+    const estimatePayload = (body: GeminiBody) =>
+      mapGeminiToResponses(body, 'deepseek-v4.1-flash') as Record<string, unknown>;
+    const options = {
+      format: 'openai-responses' as const,
+      modelName: 'deepseek-v4.1-flash',
+      estimatePayload,
+    };
+    // 20,000 Chinese chars = 60,000 UTF-8 bytes => 30,000 tokens > 20,000 budget.
+    const cjk: GeminiBody = { contents: [{ role: 'user', parts: [{ text: '汉'.repeat(20_000) }] }] };
+    expect(() => trimContext(cjk, 100_000, 80_000, options)).toThrow(/latest turn/);
+    // 12,000 4-byte emoji = 48,000 UTF-8 bytes => 24,000 tokens > 20,000 budget.
+    const emoji: GeminiBody = { contents: [{ role: 'user', parts: [{ text: '😀'.repeat(12_000) }] }] };
+    expect(() => trimContext(emoji, 100_000, 80_000, options)).toThrow(/latest turn/);
+  });
+
+  it('counts wire tools and instructions, while placing image base64 on the fixed image cost', () => {
+    const estimatePayload = (body: GeminiBody) =>
+      mapGeminiToResponses(body, 'deepseek-v4.1-flash') as Record<string, unknown>;
+    const options = {
+      format: 'openai-responses' as const,
+      modelName: 'deepseek-v4.1-flash',
+      estimatePayload,
+    };
+    // 70,000 ASCII chars in tools/instructions => 20,000 weighted tokens > 10,000 budget.
+    const bigTools: GeminiBody = {
+      contents: [{ role: 'user', parts: [{ text: 'hi' }] }],
+      tools: [{ functionDeclarations: [{ name: 'inspect', description: 'd'.repeat(70_000) }] }],
+    };
+    expect(() => trimContext(bigTools, 50_000, 40_000, options)).toThrow(/latest turn/);
+    const bigInstructions: GeminiBody = {
+      systemInstruction: { parts: [{ text: 'i'.repeat(70_000) }] },
+      contents: [{ role: 'user', parts: [{ text: 'hi' }] }],
+    };
+    expect(() => trimContext(bigInstructions, 50_000, 40_000, options)).toThrow(/latest turn/);
+
+    // 300,000 base64 image chars cost 1,024 image tokens, not ~100,000 text tokens.
+    const withImage: GeminiBody = {
+      contents: [
+        {
+          role: 'user',
+          parts: [
+            { text: 'describe this' },
+            { inlineData: { mimeType: 'image/png', data: 'a'.repeat(300_000) } },
+          ],
+        },
+      ],
+    };
+    const result = trimContext(withImage, 10_000, 8_000, options);
+    expect(result.contents).toEqual(withImage.contents);
   });
 
   it('passes the selected format and model to trimContext for OpenAI Responses end-to-end', async () => {

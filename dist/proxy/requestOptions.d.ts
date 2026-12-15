@@ -30,6 +30,11 @@ export interface TrimContextOptions {
     format?: ApiFormat;
     /** Upstream model name used to check whether a Responses reasoning token replays. */
     modelName?: string;
+    /**
+     * Optional exact wire-format projection. When supplied, context tokens are
+     * estimated from the translated request body instead of the Gemini envelope.
+     */
+    estimatePayload?: (body: GeminiBody) => Record<string, unknown>;
 }
 /** Approximate input budget. Drop whole oldest turns, never half a tool exchange. */
 export declare function trimContext(body: GeminiBody, contextWindow?: number, maxOutputTokens?: number, options?: TrimContextOptions): GeminiBody;

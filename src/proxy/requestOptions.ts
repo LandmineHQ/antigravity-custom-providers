@@ -232,10 +232,57 @@ export interface TrimContextOptions {
   format?: ApiFormat;
   /** Upstream model name used to check whether a Responses reasoning token replays. */
   modelName?: string;
+  /**
+   * Optional exact wire-format projection. When supplied, context tokens are
+   * estimated from the translated request body instead of the Gemini envelope.
+   */
+  estimatePayload?: (body: GeminiBody) => Record<string, unknown>;
 }
 
 const NON_WIRE_FIELDS = ['model', 'modelId', 'model_id', 'stream', 'sessionId', 'conversationId'] as const;
 const FORMAT_STRIPPED_FIELDS = ['labels', 'cachedContent', 'safetySettings'] as const;
+const OUTPUT_CONTROL_FIELDS = new Set([
+  'stream',
+  'max_output_tokens',
+  'max_tokens',
+  'max_completion_tokens',
+  'reasoning',
+  'reasoning_effort',
+  'thinking',
+  'thinkingConfig',
+  'thinking_budget',
+  'output_config',
+]);
+
+/** Token weight for a wire string: ASCII averages ~3.5 B/token, CJK/Unicode ~2 B/token. */
+function estimateWireString(value: unknown): number {
+  if (typeof value !== 'string' || !value.length) return 0;
+  let asciiBytes = 0;
+  let nonAsciiBytes = 0;
+  for (const ch of value) {
+    const cp = ch.codePointAt(0)!;
+    if (cp <= 0x7f) asciiBytes += 1;
+    else nonAsciiBytes += cp <= 0x7ff ? 2 : cp <= 0xffff ? 3 : 4;
+  }
+  return asciiBytes / 3.5 + nonAsciiBytes / 2;
+}
+
+function estimateWireValue(value: unknown): number {
+  if (typeof value === 'string') return estimateWireString(value);
+  if (Array.isArray(value)) {
+    let total = 0;
+    for (const item of value) total += estimateWireValue(item);
+    return total;
+  }
+  if (value && typeof value === 'object') {
+    let total = 0;
+    for (const [key, item] of Object.entries(value as Record<string, unknown>)) {
+      total += estimateWireString(key) + estimateWireValue(item);
+    }
+    return total;
+  }
+  return 0;
+}
 
 /**
  * Blank every image payload on a copy of the part and report how many were found.
@@ -311,6 +358,46 @@ function estimatePart(
 }
 
 function estimateContextTokens(body: GeminiBody, options?: TrimContextOptions): number {
+  if (options?.estimatePayload) {
+    const payload = options.estimatePayload(body);
+    let imageTokens = 0;
+    const countPart = (part: unknown): number => {
+      if (!part || typeof part !== 'object' || Array.isArray(part)) return 0;
+      const record = part as Record<string, unknown>;
+      if (record.type === 'input_image') {
+        imageTokens += ESTIMATED_IMAGE_TOKENS;
+        return 0;
+      }
+      return estimateWireValue(record);
+    };
+    const countItem = (item: unknown): number => {
+      if (!item || typeof item !== 'object' || Array.isArray(item)) return 24;
+      const record = item as Record<string, unknown>;
+      if (!Array.isArray(record.content)) return 24 + estimateWireValue(record);
+      let total = 24;
+      for (const part of record.content) total += countPart(part);
+      for (const [key, value] of Object.entries(record)) {
+        if (key === 'content') continue;
+        total += estimateWireString(key) + estimateWireValue(value);
+      }
+      return total;
+    };
+    let tokens = 0;
+    for (const [key, value] of Object.entries(payload)) {
+      if (OUTPUT_CONTROL_FIELDS.has(key)) continue;
+      if (key === 'instructions') {
+        if (typeof value === 'string' && value.length) tokens += 16 + estimateWireString(value);
+      } else if (key === 'input') {
+        if (Array.isArray(value)) for (const item of value) tokens += countItem(item);
+        else tokens += estimateWireValue(value);
+      } else if (key === 'tools') {
+        if (Array.isArray(value) && value.length) tokens += 64 + estimateWireValue(value);
+      } else {
+        tokens += estimateWireString(key) + estimateWireValue(value);
+      }
+    }
+    return Math.ceil(1.02 * tokens) + imageTokens;
+  }
   const format = options?.format;
   if (!format) {
     let imageTokens = 0;
