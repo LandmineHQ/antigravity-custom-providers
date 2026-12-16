@@ -198,6 +198,11 @@ flowchart LR
 ```
 
 - **Three-hook patch**: inspects vendor JS with TypeScript AST + `vm.Script` without executing it; rejects unknown layouts or symlinks before touching disk.
+
+![Patch entrypoint architecture — three AST-verified hooks connect the vendor desktop runtime to the local addon proxy and provider configuration](bohrium/patch-entrypoint.svg)
+
+*Regenerate with `python bohrium/generate_patch_entrypoint_svg.py` (SVG plus a PNG preview via cairosvg or headless Chrome/Edge).*
+
 - **Transactional backup & rollback**: restores exact original `app.asar`, `app.asar.unpacked`, and `bin/language_server.exe`, and refuses to overwrite a newer upstream update with an older backup.
 - **Live session resolution**: each session stores only its selected provider UUID, model UUID, and reasoning effort; configuration edits reach running conversations on the next turn.
 

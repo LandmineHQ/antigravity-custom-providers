@@ -1,0 +1,68 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="640" viewBox="0 0 1200 640" role="img" aria-labelledby="t d">
+  <title id="t">Antigravity Custom Providers — Patch entrypoint architecture</title>
+  <desc id="d">Three AST-verified hooks (app.whenReady, startLanguageServer, preload.js) connect the vendor desktop runtime to the local addon proxy and provider configuration.</desc>
+  <defs>
+    <marker id="arrow" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="5.5" markerHeight="5.5" orient="auto-start-reverse">
+      <path d="M1.6 1.6L8.4 5l-6.8 3.4" fill="none" stroke="#2563eb" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/>
+    </marker>
+  </defs>
+  <rect width="1200" height="640" rx="16" fill="#f8fafc"/>
+  <text x="40" y="48" font-family="Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Microsoft YaHei', sans-serif" font-size="24" font-weight="800" fill="#0f172a" text-anchor="start">Patch Entrypoint</text>
+  <text x="40" y="74" font-family="Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Microsoft YaHei', sans-serif" font-size="13" font-weight="400" fill="#64748b" text-anchor="start">Three AST-verified hooks attach the addon to an unmodified vendor desktop runtime</text>
+  <rect x="1004" y="28" width="156" height="22" rx="11" fill="#eff6ff" stroke="#2563eb" stroke-opacity="0.45"/><text x="1082.0" y="43" font-family="'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="10" font-weight="700" fill="#2563eb" text-anchor="middle">AST + vm.Script</text>
+  <text x="40" y="110" font-family="'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="10.5" font-weight="700" fill="#64748b" text-anchor="start">VENDOR DESKTOP RUNTIME</text>
+  <text x="436" y="110" font-family="'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="10.5" font-weight="700" fill="#64748b" text-anchor="start">THREE VERIFIED EXTENSION POINTS</text>
+  <text x="904" y="110" font-family="'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="10.5" font-weight="700" fill="#64748b" text-anchor="start">ADDON &amp; UPSTREAM</text>
+  <rect x="26" y="116" width="330" height="334" rx="18" fill="none" stroke="#dbe3ee" stroke-dasharray="4 5"/>
+  <rect x="40" y="128" width="302" height="76" rx="14" fill="#ffffff" stroke="#dbe3ee" stroke-width="1.2"/>
+  <rect x="40" y="146" width="4" height="40" rx="2" fill="#2563eb"/>
+  <text x="60" y="156" font-family="'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="15" font-weight="700" fill="#0f172a" text-anchor="start">dist/main.js</text>
+  <text x="60" y="178" font-family="Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Microsoft YaHei', sans-serif" font-size="11.5" font-weight="400" fill="#64748b" text-anchor="start">Electron main process · app startup</text>
+  <rect x="40" y="224" width="302" height="76" rx="14" fill="#ffffff" stroke="#dbe3ee" stroke-width="1.2"/>
+  <rect x="40" y="242" width="4" height="40" rx="2" fill="#0891b2"/>
+  <text x="60" y="252" font-family="'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="15" font-weight="700" fill="#0f172a" text-anchor="start">dist/languageServer.js</text>
+  <text x="60" y="274" font-family="Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Microsoft YaHei', sans-serif" font-size="11.5" font-weight="400" fill="#64748b" text-anchor="start">Cloud Code endpoint &amp; LS launch args</text>
+  <rect x="40" y="320" width="302" height="76" rx="14" fill="#ffffff" stroke="#dbe3ee" stroke-width="1.2"/>
+  <rect x="40" y="338" width="4" height="40" rx="2" fill="#6d28d9"/>
+  <text x="60" y="348" font-family="'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="15" font-weight="700" fill="#0f172a" text-anchor="start">dist/preload.js</text>
+  <text x="60" y="370" font-family="Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Microsoft YaHei', sans-serif" font-size="11.5" font-weight="400" fill="#64748b" text-anchor="start">Renderer bridge &amp; native settings UI</text>
+  <text x="40" y="424" font-family="'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="10.5" font-weight="400" fill="#94a3b8" text-anchor="start">resources/app.asar · verified original backup</text>
+  <rect x="436" y="128" width="328" height="76" rx="14" fill="#ffffff" stroke="#2563eb" stroke-width="1.2"/>
+  <rect x="436" y="146" width="4" height="40" rx="2" fill="#2563eb"/>
+  <text x="456" y="154" font-family="'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="14.5" font-weight="700" fill="#2563eb" text-anchor="start">01 · app.whenReady()</text>
+  <rect x="668" y="140" width="82" height="22" rx="11" fill="#eff6ff" stroke="#2563eb" stroke-opacity="0.45"/><text x="709.0" y="155" font-family="'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="10" font-weight="700" fill="#2563eb" text-anchor="middle">ENTRYPOINT</text>
+  <text x="456" y="178" font-family="'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="10.5" font-weight="400" fill="#0f172a" text-anchor="start">require(&#x27;./modelPatch/desktop&#x27;).install()</text>
+  <rect x="436" y="224" width="328" height="76" rx="14" fill="#ffffff" stroke="#0891b2" stroke-width="1.2"/>
+  <rect x="436" y="242" width="4" height="40" rx="2" fill="#0891b2"/>
+  <text x="456" y="250" font-family="'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="14.5" font-weight="700" fill="#0891b2" text-anchor="start">02 · startLanguageServer</text>
+  <text x="456" y="274" font-family="'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="11" font-weight="400" fill="#0f172a" text-anchor="start">baseLsArgs → loopback Cloud Code URL</text>
+  <rect x="436" y="320" width="328" height="76" rx="14" fill="#ffffff" stroke="#6d28d9" stroke-width="1.2"/>
+  <rect x="436" y="338" width="4" height="40" rx="2" fill="#6d28d9"/>
+  <text x="456" y="346" font-family="'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="14.5" font-weight="700" fill="#6d28d9" text-anchor="start">03 · preload.js</text>
+  <text x="456" y="370" font-family="'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="11" font-weight="400" fill="#0f172a" text-anchor="start">contextBridge → Custom Models IPC</text>
+  <path d="M342 166H436" fill="none" stroke="#94a3b8" stroke-width="1.3" stroke-linecap="round"/>
+  <path d="M342 262H436" fill="none" stroke="#94a3b8" stroke-width="1.3" stroke-linecap="round"/>
+  <path d="M342 358H436" fill="none" stroke="#94a3b8" stroke-width="1.3" stroke-linecap="round"/>
+  <rect x="904" y="128" width="256" height="76" rx="14" fill="#ffffff" stroke="#2563eb" stroke-width="1.2"/>
+  <rect x="904" y="146" width="4" height="40" rx="2" fill="#2563eb"/>
+  <text x="924" y="154" font-family="'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="13.5" font-weight="700" fill="#2563eb" text-anchor="start">modelPatch/desktop</text>
+  <text x="924" y="178" font-family="'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="11" font-weight="400" fill="#0f172a" text-anchor="start">startProxy() + ProviderService</text>
+  <rect x="904" y="224" width="256" height="76" rx="14" fill="#ffffff" stroke="#0891b2" stroke-width="1.2"/>
+  <rect x="904" y="242" width="4" height="40" rx="2" fill="#0891b2"/>
+  <text x="924" y="250" font-family="'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="13.5" font-weight="700" fill="#0891b2" text-anchor="start">127.0.0.1 loopback proxy</text>
+  <text x="924" y="274" font-family="'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="11" font-weight="400" fill="#0f172a" text-anchor="start">4 protocols · full history</text>
+  <rect x="904" y="320" width="256" height="76" rx="14" fill="#ffffff" stroke="#6d28d9" stroke-width="1.2"/>
+  <rect x="904" y="338" width="4" height="40" rx="2" fill="#6d28d9"/>
+  <text x="924" y="346" font-family="'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="13" font-weight="700" fill="#6d28d9" text-anchor="start">providers.yaml · credentials</text>
+  <text x="924" y="370" font-family="'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="11" font-weight="400" fill="#0f172a" text-anchor="start">UUID identities · host-only keys</text>
+  <path d="M764 166H904" fill="none" stroke="#2563eb" stroke-width="1.6" stroke-linecap="round" marker-end="url(#arrow)"/>
+  <path d="M764 262H904" fill="none" stroke="#0891b2" stroke-width="1.6" stroke-linecap="round" marker-end="url(#arrow)"/>
+  <path d="M764 358H904" fill="none" stroke="#6d28d9" stroke-width="1.6" stroke-linecap="round" marker-end="url(#arrow)"/>
+  <rect x="436" y="424" width="724" height="60" rx="14" fill="#ffffff" stroke="#15803d" stroke-width="1.2"/>
+  <rect x="436" y="434" width="4" height="40" rx="2" fill="#15803d"/>
+  <text x="456" y="446" font-family="Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Microsoft YaHei', sans-serif" font-size="12.5" font-weight="700" fill="#15803d" text-anchor="start">Zero frontend bundle patching · rejects unknown layouts &amp; symlinks</text>
+  <text x="456" y="468" font-family="Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Microsoft YaHei', sans-serif" font-size="11" font-weight="400" fill="#64748b" text-anchor="start">TypeScript AST + vm.Script inspection (never evaluates vendor code) · transactional backup &amp; restore</text>
+  <text x="40" y="552" font-family="Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Microsoft YaHei', sans-serif" font-size="12" font-weight="400" fill="#64748b" text-anchor="start">app.whenReady() is the addon entrypoint: it attaches ProviderService and the loopback proxy</text>
+  <text x="40" y="578" font-family="Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Microsoft YaHei', sans-serif" font-size="12" font-weight="400" fill="#64748b" text-anchor="start">before any model request; Antigravity owns compaction, upstream owns real context limits.</text>
+</svg>
