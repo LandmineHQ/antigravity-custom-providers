@@ -293,7 +293,10 @@ describe('internal request mapping and last-valid YAML', () => {
     const current = instance.config.reload();
     expect(current.config.routing.rules).toContainEqual({ sourceModel: source, target: 'default' });
     instance.config.setDefaultTarget('origin', current.revision);
-    expect(instance.resolve([source], { requestType: 'checkpoint', explicitlySelectedNative: true }))
+    const originFallback = custom(instance.resolve([source], { requestType: 'checkpoint', explicitlySelectedNative: true }));
+    expect(originFallback.source).toBe('internal-rule');
+    expect(originFallback.model.modelRecordId).toBe(MODEL);
+    expect(instance.resolve(['native-aux'], { requestType: 'checkpoint', explicitlySelectedNative: true }))
       .toEqual({ kind: 'origin', source: 'internal-rule' });
     expect(instance.sessions.load('active-chat')!.selections.chat!.modelRecordId).toBe(MODEL);
   });

@@ -364,8 +364,24 @@ class ProviderRuntime {
             // Until it is repaired, a new source follows the last valid dynamic default without persistence.
             const selected = rule?.target ?? 'default';
             const target = selected === 'default' ? state.config.routing.defaultTarget : selected;
-            if (target === 'origin')
+            if (target === 'origin') {
+                // Custom model IDs do not exist on Google Cloud Code; 'origin' for a custom source means its own provider.
+                const published = (0, providerNativeCatalog_1.resolveProviderNativeVariant)(direct, sourceModel)
+                    || (0, providerNativeCatalog_1.resolveProviderNativeVariant)(direct, `models/${sourceModel}`);
+                const customSource = published || aliases.get(sourceModel) || readableTargetIn(state.config, sourceModel);
+                if (customSource) {
+                    const resolved = (0, providerConfig_1.resolveModelTarget)(state.config, {
+                        kind: 'model',
+                        providerRecordId: customSource.providerRecordId,
+                        modelRecordId: customSource.modelRecordId,
+                        ...(customSource.effort === undefined ? {} : { effort: customSource.effort }),
+                    });
+                    if (resolved.ok === false)
+                        throw new ProviderRoutingError(resolved.diagnostic.message);
+                    return { kind: 'custom', source: 'internal-rule', model: this.executionModel(resolved.provider, resolved.model, resolved.effort, resolved.provider, published?.identityName) };
+                }
                 return { kind: 'origin', source: 'internal-rule' };
+            }
             const resolved = (0, providerConfig_1.resolveModelTarget)(state.config, target);
             if (resolved.ok === false)
                 throw new ProviderRoutingError(resolved.diagnostic.message);
