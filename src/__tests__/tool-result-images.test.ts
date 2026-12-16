@@ -1,7 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { mapGeminiToOpenAI } from '../proxy/translators/openai';
 import { mapGeminiToAnthropic } from '../proxy/translators/anthropic';
-import { trimContext, type GeminiBody } from '../proxy/requestOptions';
 
 // A real one-pixel PNG. Tool results carry the same bytes the language server reads from disk.
 const PNG = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGP4z8AAAAMBAQDJ/pLvAAAAAElFTkSuQmCC';
@@ -95,23 +94,5 @@ describe.each(['openai', 'anthropic'] as const)('%s tool-result image translatio
     const messages = translate(contents).messages;
     expect(imagesOf(messages)).toEqual([]);
     expect(JSON.stringify(messages)).toContain('Not an image.');
-  });
-});
-
-describe('tool-result image context budgeting', () => {
-  it('budgets images nested in a function response independently of base64 size', () => {
-    const body = { contents: toolResultTurn([{ inlineData: { mimeType: 'image/png', data: 'a'.repeat(400_000) } }]) };
-    // A raw base64 budget would blow 30k tokens; the image must cost a fixed estimate.
-    expect(trimContext(body as GeminiBody, 30_000).contents).toEqual(body.contents);
-  });
-
-  it('still drops the whole tool exchange when it genuinely exceeds the budget', () => {
-    const body = {
-      contents: [
-        { role: 'user', parts: [{ text: 'x'.repeat(60_000) }] },
-        ...toolResultTurn([{ inlineData: { mimeType: 'image/png', data: PNG } }]),
-      ],
-    };
-    expect(trimContext(body as GeminiBody, 6000).contents).toHaveLength(3);
   });
 });

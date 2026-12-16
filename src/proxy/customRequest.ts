@@ -22,7 +22,6 @@ import {
   GeminiBody,
   isAntigravityCompactionRequest,
   parseRetryAfter,
-  trimContext,
 } from './requestOptions';
 import { activeStreamContexts, modelReasoningContent, modelToolCallIds, stateTimestamps } from './shared';
 import { collectToolSchemas } from './translators/utils';
@@ -134,6 +133,38 @@ async function boundedErrorBody(upstream: http.IncomingMessage): Promise<string>
   return Buffer.concat(chunks).toString('utf8').trim();
 }
 
+/** Classify a genuine upstream context-limit rejection without exposing provider text. */
+function contextLimitErrorHint(body: string): string {
+  let message = body;
+  if (message.startsWith('{') || message.startsWith('[')) {
+    try {
+      const data = JSON.parse(message) as {
+        message?: unknown;
+        error?: { message?: unknown; type?: unknown; code?: unknown };
+        errors?: { message?: unknown }[];
+      };
+      message = [
+        typeof data?.error === 'object' ? data.error?.message : undefined,
+        typeof data?.error === 'object' ? data.error?.type : undefined,
+        typeof data?.error === 'object' ? data.error?.code : undefined,
+        data?.message,
+        ...(Array.isArray(data?.errors) ? data.errors.map((item) => item?.message) : []),
+      ]
+        .filter((value): value is string => typeof value === 'string')
+        .join('\n');
+    } catch {
+      // Keep raw text for non-JSON error bodies.
+    }
+  }
+  const contextLimit =
+    /context[_ ]length[_ ]exceeded|context[_ ]length|context window|context_window|too many (?:input )?tokens|prompt (?:is too long|tokens? exceed|length exceed)|input (?:is too long|tokens? exceed)|maximum number of tokens|max model length|max_(?:input_)?tokens.*(?:exceed|limit|maximum)|(?:exceed|over).*max_(?:input_)?tokens/i.test(
+      message,
+    );
+  return contextLimit
+    ? ' Upstream context limit reached. Compact this conversation in Antigravity, start a new conversation, or lower the configured output-token reserve.'
+    : '';
+}
+
 /** Classify schema errors without returning provider text, credentials or echoed prompts. */
 function toolSchemaErrorHint(body: string): string {
   let message = body;
@@ -236,7 +267,7 @@ export async function runCustomModelRequest(
     );
     return;
   }
-  // Resolve once before trimming/translating; retries preserve the selected model's choice.
+  // Resolve once before translating; retries preserve the selected model's choice.
   const compactionEffort = isAntigravityCompactionRequest(originalBody) ? primary.compactionReasoningEffort : undefined;
   const toolSchemas = collectToolSchemas(originalBody);
   const artifactContext = collectArtifactContext(originalBody, toolSchemas);
@@ -391,39 +422,26 @@ export async function runCustomModelRequest(
                   (model.contextWindow ? Math.min(4000, Math.max(1, Math.floor(model.contextWindow / 4))) : 0),
               );
             // The IDE can omit thought parts when replaying completed tool calls.
-            // Recover only this conversation/provider's matching turn before budgeting.
+            // Recover only this conversation/provider's matching turn before translating.
             const history = format === 'openai' ? reasoningReplayCache.restore(originalBody, model) : originalBody;
-            // Each attempt uses the selected model's prompt, added before trimming so the context budget counts it.
+            // Each attempt uses the selected model's prompt, added before translating.
             const prompted = appendModelSystemPrompt(history, model.systemPrompt);
             // A text-only provider fails the whole request when it receives an image,
-            // so strip tool-result media the model cannot use before trimming and
-            // translating. Google's native format already carried nested tool media,
-            // so it keeps its bytes to stay identical to the pre-fix behaviour.
-            // Replayed thought parts sit on model turns and the guard only rewrites
-            // user tool results, so the order here does not affect recovery.
+            // so strip tool-result media the model cannot use before translating.
+            // Google's native format already carried nested tool media, so it keeps
+            // its bytes to stay identical to the pre-fix behaviour. Replayed thought
+            // parts sit on model turns and the guard only rewrites user tool results,
+            // so the order here does not affect recovery.
             const guardedBody =
               format === 'google'
                 ? prompted
                 : omitUnsupportedToolImages(prompted, detectModelCapabilities(model).supportsImages);
-            const body = trimContext(guardedBody, model.contextWindow, outputBudget, {
-              format,
-              modelName: externalName,
-              ...(format === 'openai-responses'
-                ? {
-                    estimatePayload: (candidate: GeminiBody) =>
-                      registry.translateRequest(
-                        model.provider,
-                        candidate,
-                        externalName,
-                        format,
-                        stateKey,
-                      ) as Record<string, unknown>,
-                  }
-                : {}),
-            });
+            // Context compaction belongs to Antigravity and the upstream provider:
+            // the proxy forwards the full guarded history without estimating, trimming
+            // or locally rejecting it based on token budget guesses.
             const effectiveModel = outputBudget ? { ...model, maxOutputTokens: outputBudget } : model;
             payload = applyRequestOptions(
-              registry.translateRequest(model.provider, body, externalName, format, stateKey) as Record<
+              registry.translateRequest(model.provider, guardedBody, externalName, format, stateKey) as Record<
                 string,
                 unknown
               >,
@@ -536,7 +554,8 @@ export async function runCustomModelRequest(
                 ? classifyGoogleRateLimit(errorBody, upstream.headers['retry-after'])
                 : undefined;
             const retryAfter = decision?.retryAfterMs ?? parseRetryAfter(upstream.headers['retry-after']);
-            const hint = status === 400 || status === 422 ? toolSchemaErrorHint(errorBody) : '';
+            const schemaHint = status === 400 || status === 422 ? toolSchemaErrorHint(errorBody) : '';
+            const contextHint = status === 400 || status === 413 || status === 422 ? contextLimitErrorHint(errorBody) : '';
             upstream.destroy();
             throw new UpstreamError(
               `${
@@ -547,7 +566,7 @@ export async function runCustomModelRequest(
                   : opencode && [401, 403].includes(status)
                     ? describeOpencodeAccessError(status, errorBody)
                     : `Upstream returned HTTP ${status}.`
-              }${hint}`,
+              }${schemaHint}${contextHint}`,
               status,
               !!decision || status === 408 || status === 429 || status >= 500,
               retryAfter,

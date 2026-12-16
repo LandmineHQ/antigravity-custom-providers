@@ -5,7 +5,7 @@ import type { CustomModel } from '../proxy';
 import { getProxyMetrics, runCustomModelRequest, stopCustomRequests } from '../proxy/customRequest';
 import { stopCleanupInterval } from '../proxy/shared';
 import { CircuitBreaker } from '../proxy/circuitBreaker';
-import { applyRequestOptions, parseRetryAfter, trimContext } from '../proxy/requestOptions';
+import { applyRequestOptions, parseRetryAfter } from '../proxy/requestOptions';
 import { getGoogleApiUrl } from '../proxy/translators/google';
 import { getProviderHeaders, getProviderUrl, getTranslator, translateRequest } from '../proxy/registry';
 import { getProvider, PROVIDERS, resolveApiFormat } from '../providers';
@@ -2011,25 +2011,91 @@ describe('provider and configuration contracts', () => {
     expect(validateCustomModel({ ...base, supportsThinking: 'false' }).valid).toBe(false);
   });
 
-  it('trims complete turns including tool call/result pairs and preserves system and tool schemas', () => {
-    const request = {
-      systemInstruction: { parts: [{ text: 'keep' }] },
-      tools: [{ functionDeclarations: [] }],
-      contents: [
-        { role: 'user', parts: [{ text: 'old'.repeat(400) }] },
-        { role: 'model', parts: [{ functionCall: { name: 'lookup', args: {} } }] },
-        { role: 'user', parts: [{ functionResponse: { name: 'lookup', response: {} } }] },
-        { role: 'model', parts: [{ text: 'done' }] },
-        { role: 'user', parts: [{ text: 'latest' }] },
-      ],
-    };
-    const result = trimContext(request, 250, 20);
-    expect(result.contents).toEqual([request.contents[4]]);
-    expect(result.systemInstruction).toEqual(request.systemInstruction);
-    expect(result.tools).toEqual(request.tools);
-    expect(request.contents).toHaveLength(5);
-    expect(() => trimContext(request, 10, 5)).toThrow(/latest turn/);
+  it('forwards large history verbatim without local token-budget trimming or rejection across provider formats', async () => {
+    const bigText = 'x'.repeat(400_000) + '汉'.repeat(100_000);
+    for (const apiFormat of ['openai', 'openai-responses', 'anthropic', 'google'] as const) {
+      let captured: unknown;
+      const upstream = await serve(async (req, res) => {
+        const chunks: Buffer[] = [];
+        for await (const chunk of req) chunks.push(chunk as Buffer);
+        captured = JSON.parse(Buffer.concat(chunks).toString('utf8'));
+        if (apiFormat === 'google') {
+          res.setHeader('Content-Type', 'application/json');
+          res.end(JSON.stringify({ candidates: [{ content: { role: 'model', parts: [{ text: 'OK' }] }, finishReason: 'STOP' }] }));
+          return;
+        }
+        if (apiFormat === 'anthropic') {
+          res.setHeader('Content-Type', 'application/json');
+          res.end(JSON.stringify({
+            id: 'msg_1', type: 'message', role: 'assistant',
+            content: [{ type: 'text', text: 'OK' }], stop_reason: 'end_turn',
+            usage: { input_tokens: 10, output_tokens: 2 },
+          }));
+          return;
+        }
+        if (apiFormat === 'openai-responses') {
+          res.setHeader('Content-Type', 'application/json');
+          res.end(JSON.stringify({
+            model: 'fixture-model', status: 'completed',
+            output: [{ type: 'message', role: 'assistant', content: [{ type: 'output_text', text: 'OK' }] }],
+          }));
+          return;
+        }
+        success(res);
+      });
+      const configured = model(upstream, {
+        apiFormat,
+        externalModelName: 'fixture-model',
+        contextWindow: 1000,
+        maxOutputTokens: 900,
+        maxRetries: 0,
+      });
+      const requestBody = {
+        contents: [
+          { role: 'user', parts: [{ text: bigText }] },
+          { role: 'user', parts: [{ text: 'latest question' }] },
+        ],
+      };
+      const proxyUrl = await serve((_req, res) => {
+        void runCustomModelRequest(res, configured, requestBody, false, [configured], false);
+      });
+      const response = await fetch(proxyUrl);
+      expect(response.status).toBe(200);
+      const serialized = JSON.stringify(captured);
+      expect(serialized).toContain('latest question');
+      expect(serialized).toContain(bigText.slice(0, 100));
+      expect(serialized).toContain('汉'.repeat(100));
+      expect(serialized).not.toContain('estimated input tokens');
+      expect(serialized).not.toContain('latest turn');
+    }
   });
+
+  it.each([400, 413, 422])(
+    'explains a genuine upstream HTTP %i context-limit rejection without exposing its body',
+    async (status) => {
+      let attempts = 0;
+      const upstream = await serve((_req, res) => {
+        attempts++;
+        res.writeHead(status, { 'Content-Type': 'application/json' });
+        res.end(
+          JSON.stringify({
+            error: {
+              code: 'context_length_exceeded',
+              message:
+                'This model maximum context length is 128000 tokens. However, your messages resulted in 140000 tokens. Echo: secret-sentinel',
+            },
+          }),
+        );
+      });
+      const response = await fetch(await proxy([model(upstream, { maxRetries: 2 })]));
+      const text = await response.text();
+      expect(response.status).toBe(status);
+      expect(attempts).toBe(1);
+      expect(text).toContain('Upstream returned HTTP ' + status + '.');
+      expect(text).toContain('Upstream context limit reached. Compact this conversation in Antigravity');
+      expect(text).not.toContain('secret-sentinel');
+    },
+  );
 
   it('allows only one circuit probe after cooldown and honors numeric or HTTP-date Retry-After', () => {
     let now = 100;

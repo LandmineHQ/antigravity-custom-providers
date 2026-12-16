@@ -100,9 +100,9 @@ Incoming Google credentials are not forwarded to image URLs. Unsupported image
 formats and unreadable local images return a clear error instead of being sent
 as text. These formats accept image input in user messages.
 
-Desktop context trimming budgets an estimated 1024 tokens per image rather than
-treating base64 bytes as text tokens. Actual image cost depends on the provider,
-model and resolution; upstream image-size and context limits still apply.
+The proxy forwards images as native image blocks and does not estimate or trim
+them locally. Actual image cost depends on the provider, model and resolution;
+upstream image-size and context limits still apply.
 
 ## Fields and advanced settings
 
@@ -136,12 +136,15 @@ are supported in configuration but do not have a separate editor control.
 | `allowUnauthorized` | Disable certificate verification for this model only; leave false for normal endpoints. |
 | `googleAccounts`, `googleProject`, `googlePool` | Cloud Code accounts, optional default project, and account-selection settings; see below. |
 
-Timeout/budget fields accept `1`–`3600000` milliseconds. Context limiting uses a
-rough token estimate and removes whole oldest turns while preserving
-supported tool exchanges. The proxy refuses a latest turn that still cannot fit.
-Same-model retries stop after output starts and do not duplicate an already
-streamed answer. Legacy `fallbackModels`/`fallbackModel` fields are retained only
-for migration review and backups; normal saves and imports reject them.
+Timeout/budget fields accept `1`–`3600000` milliseconds. The proxy forwards the
+full conversation history without estimating tokens, trimming older turns, or
+rejecting requests locally. Antigravity's native checkpoint configuration uses
+the declared `contextWindow` and `maxOutputTokens` to trigger automatic
+compaction; genuine upstream context-limit errors remain authoritative and are
+reported with their original HTTP status and a short action hint. Same-model
+retries stop after output starts and do not duplicate an already streamed
+answer. Legacy `fallbackModels`/`fallbackModel` fields are retained only for
+migration review and backups; normal saves and imports reject them.
 MCP delegation remains an explicitly selected, independent task mechanism.
 
 While the breaker is open the proxy answers HTTP 503 with the model name, the

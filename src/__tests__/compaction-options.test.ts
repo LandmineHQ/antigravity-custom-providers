@@ -287,7 +287,7 @@ function openaiSuccess(res: http.ServerResponse) {
 }
 
 describe('compaction across real proxy transports', () => {
-  it('trims provider requests to the real 85k context even when the native catalog needs a 90k compatibility floor', async () => {
+  it('forwards the full history without proxy trimming even when the catalog advertises a compatibility floor', async () => {
     const captured: Record<string, unknown>[] = [];
     const upstream = await serve(async (req, res) => {
       captured.push(await readBody(req));
@@ -299,8 +299,6 @@ describe('compaction across real proxy transports', () => {
     expect(nativeCatalogCapabilities(config).maxTokens).toBe(90000);
     const request: GeminiBody = {
       contents: [
-        // About 79k estimated input tokens: fits the compatibility context's
-        // budget, but not the real provider's 85000 - 8192 token input limit.
         { role: 'user', parts: [{ text: 'OLD_TURN_'.repeat(26334) }] },
         { role: 'model', parts: [{ text: 'Old response.' }] },
         { role: 'user', parts: [{ text: 'CURRENT_TURN_KEEP' }] },
@@ -312,7 +310,7 @@ describe('compaction across real proxy transports', () => {
     expect((await fetch(proxy)).status).toBe(200);
     expect(captured).toHaveLength(1);
     expect(JSON.stringify(captured[0].messages)).toContain('CURRENT_TURN_KEEP');
-    expect(JSON.stringify(captured[0].messages)).not.toContain('OLD_TURN_');
+    expect(JSON.stringify(captured[0].messages)).toContain('OLD_TURN_');
     expect(config.contextWindow).toBe(85000);
     expect(request.contents).toHaveLength(3);
   });

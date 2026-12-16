@@ -2,6 +2,13 @@
 
 Release history preserved from the project README. Historical entries describe the behavior of their release; see [compatibility and recovery](docs/compatibility.md) for current installation guidance.
 
+### v2.0.6 — Upstream-owned context limits
+
+- Remove proxy-side token estimation, implicit turn trimming, and local context-budget rejection. Antigravity's native checkpoint configuration remains responsible for automatic compaction, and the upstream provider remains the authority on real token limits; the proxy forwards the full conversation history without silently dropping turns or returning local `estimated input tokens` HTTP 400 errors.
+- Keep configuration validation for positive `contextWindow`/`maxOutputTokens` limits and output smaller than context, and retain native checkpoint experiment advertisement.
+- When an upstream provider rejects a request for a real context-length limit (HTTP 400/413/422), keep the original status, do not retry with altered history, and append a fixed action hint (`Compact this conversation in Antigravity, start a new conversation, or lower the configured output-token reserve.`) without echoing provider or session content.
+- Remove obsolete `trimContext` budget-estimation tests and replace them with request-level checks across OpenAI, OpenAI Responses, Anthropic, and Google formats, plus upstream context-limit error tests.
+
 ### v2.0.5 — Wire-format input budgeting
 
 - Estimate input tokens for OpenAI Responses requests from the actual translated payload (`input`, `instructions`, `tools`, `tool_choice`) rather than Gemini envelope metadata, and exclude output-control fields from the input budget. Wire tools and instructions remain counted, replay `encrypted_content` is counted, and images use the fixed per-image estimate instead of base64 length.
