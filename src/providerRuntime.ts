@@ -32,8 +32,11 @@ export type ProviderGenerationResolution =
   | { kind: 'custom'; model: CustomModel; source: 'session' | 'selector' | 'internal-rule' | 'descendant-rule' }
   | { kind: 'origin'; source: 'explicit-native' | 'internal-rule' | 'unclassified' };
 
-/** These native request purposes are intrinsically auxiliary; agent/plan/chat are deliberately not guessed. */
-const AUXILIARY_PURPOSES = new Set(['checkpoint', 'context_check', 'generate_commit_message', 'agent_monitoring', 'antigravity_review']);
+/**
+ * These native request purposes are intrinsically auxiliary; agent/plan/chat and checkpoint are
+ * deliberately excluded so compaction follows the conversation's own selected model.
+ */
+const AUXILIARY_PURPOSES = new Set(['context_check', 'generate_commit_message', 'agent_monitoring', 'antigravity_review']);
 
 /**
  * Resolve a readable catalog ID (or `models/<id>`) back to its configured model, including models

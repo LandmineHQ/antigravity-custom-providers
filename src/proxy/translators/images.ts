@@ -106,6 +106,43 @@ export function omitUnsupportedToolImages<T extends { contents?: unknown[] }>(bo
   return changed ? ({ ...body, contents: mapped } as T) : body;
 }
 
+/**
+ * Automatic checkpoint/summarization requests replay the whole conversation, including
+ * historical user attachments. A text-only model rejects that request with HTTP 400
+ * forever because the user cannot easily remove images from an existing transcript.
+ * Replace direct user-message image parts with a text placeholder for this guard only;
+ * normal user turns keep their images via omitUnsupportedToolImages and the translators.
+ */
+export function omitUnsupportedUserImages<T extends { contents?: unknown[] }>(body: T, supportsImages: boolean): T {
+  if (supportsImages) return body;
+  const contents = body.contents;
+  if (!Array.isArray(contents)) return body;
+  let changed = false;
+  const mapped = contents.map((content) => {
+    const item = content as { role?: unknown; parts?: unknown[] };
+    if (!item || typeof item !== 'object' || !Array.isArray(item.parts)) return content;
+    if (item.role !== undefined && item.role !== 'user') return content;
+    let touched = false;
+    const parts: unknown[] = [];
+    for (const rawPart of item.parts) {
+      const part = (rawPart || {}) as Record<string, unknown>;
+      if (!part.functionResponse && hasImageAttachment(part)) {
+        touched = true;
+        const cleaned = withoutImageAttachment(part);
+        if (Object.keys(cleaned).length > 0) parts.push(cleaned);
+        continue;
+      }
+      parts.push(rawPart);
+    }
+    if (!touched) return content;
+    changed = true;
+    // One placeholder per user message, matching the tool-result guard.
+    parts.push({ text: OMITTED });
+    return { ...item, parts };
+  });
+  return changed ? ({ ...body, contents: mapped } as T) : body;
+}
+
 export function nestedFunctionResponseParts(part: {
   functionResponse?: GeminiNestedFunctionResponse;
 }): GeminiImagePart[] {

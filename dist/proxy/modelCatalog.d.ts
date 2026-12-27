@@ -21,7 +21,7 @@ export interface OrchestratorRoleIds {
     orchestrators: string[];
     executors: string[];
 }
-/** Desktop 2.39 role menus strip this suffix from the complete published modelId. */
+/** Desktop 2.42 role menus strip this suffix from the complete published modelId. */
 export declare function nativeRoleCatalogId(catalogId: string): string;
 /**
  * Append opted-in custom catalog IDs to the `orchestrator-model-roles` flag in a
@@ -34,6 +34,25 @@ export declare function mergeOrchestratorModelRoles(upstream: unknown, roles: Or
     changed: boolean;
     payload: unknown;
     routingPinned?: boolean;
+};
+export interface RemoteAgentModelSeed {
+    placeholderId?: string;
+    placeholderValue?: number;
+    modelId?: string;
+    displayName?: string;
+    description?: string;
+}
+/**
+ * Append custom model placeholder options to an AICode `remote:listAvailableModels`
+ * response without modifying existing remote entries, order, or companion fields.
+ *
+ * Standalone 2.42 builds `remoteCascadeModelConfigOverride` by whitelisting local
+ * `clientModelConfigs` against the enum values returned in top-level `models`.
+ */
+export declare function mergeRemoteAgentModelOptions(upstream: unknown, entries: RemoteAgentModelSeed[]): {
+    changed: boolean;
+    added: number;
+    payload: unknown;
 };
 /** Preserve native metadata while advertising only configured custom models in every response shape. */
 export declare function mergeCloudCodeCatalog(upstream: unknown, entries: CatalogEntry[]): Record<string, unknown>;

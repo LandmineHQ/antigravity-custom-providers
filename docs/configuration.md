@@ -104,6 +104,14 @@ The proxy forwards images as native image blocks and does not estimate or trim
 them locally. Actual image cost depends on the provider, model and resolution;
 upstream image-size and context limits still apply.
 
+For automatic context-summarization (`checkpoint`) requests routed to a
+model whose image input is disabled, direct images in historical user messages
+are replaced by a short placeholder so compaction can proceed without resending
+attachments the model cannot accept; ordinary turns keep their images. When an
+upstream provider still rejects an image input with HTTP 400/422, the proxy
+appends a redacted `Upstream rejected image input` hint to its error response
+without echoing the provider's message body.
+
 ## Fields and advanced settings
 
 Most fields are exposed under **Advanced settings**. Fields marked JSON/import
@@ -203,9 +211,10 @@ saved target is renamed, choose its new name before using that redirect again.
 from the configuration's `routing` section, and this file is read only to build
 the migration preview, so an enabled JSON rule no longer redirects generation.
 In `routing`, the global default and per-source rules serve auxiliary request
-purposes (`checkpoint`, `context_check`, `generate_commit_message`,
-`agent_monitoring`, `antigravity_review`); a native model selected directly in a
-root conversation keeps Google's own model.
+purposes (`context_check`, `generate_commit_message`, `agent_monitoring`,
+`antigravity_review`). Automatic compaction (`checkpoint`) follows the
+conversation's own selected model, so a native model selected directly in a
+root conversation keeps Google's own model for both turns and compaction.
 
 ## Changing a model's upstream ID
 

@@ -21,10 +21,14 @@ interface ProviderManagerGlobal {
 }
 
 const SETTINGS_ROOT_SELECTOR =
-  '[role="dialog"][aria-label="Settings"],.settings-modal-container,[data-testid="settings-view"],[data-testid="settings-panel"]';
+  '[data-testid="settings-main-scroller"],[role="dialog"][aria-label="Settings"],.settings-modal-container,[data-testid="settings-view"],[data-testid="settings-panel"]';
 const NON_SETTINGS_SELECTOR =
   '#agy-provider-manager-host,button,a,nav,[role="navigation"],[role="tablist"],[role="menu"],[role="listbox"],' +
   'article,[role="article"],pre,code,[data-testid="conversation-view"],[data-testid="autoscroll-viewport"],[role="log"]';
+const MODELS_NAV_ACTIVE_SELECTOR = '[data-testid="settings-nav-item-Models"][aria-current="page"]';
+const MODELS_CONTENT_MARKER_SELECTOR =
+  '#guidedModelSelection,#models-orchestrator-mode,#models-orchestrator-model,#models-executor-model,[data-testid="orchestrator-mode"],[data-testid="api-keys-section"]';
+const PAGE_HEADING_SELECTOR = 'h1,h2,[role="heading"][aria-level="1"],[role="heading"][aria-level="2"]';
 const PROVIDER_ACTIONS = new Set([
   'storage:providers-get',
   'storage:providers-initialize',
@@ -43,7 +47,9 @@ const PROVIDER_ACTIONS = new Set([
   'storage:providers-refresh',
 ]);
 const HOST_ID = 'agy-provider-manager-host';
-const MODELS_HEADING = /^Models\s*(?:&|and)\s*Usage$/i;
+// Antigravity 2.43+ split "Models & Usage" into separate "Models" and "Usage" screens; keep legacy and i18n titles.
+const MODELS_HEADING =
+  /^(?:Models(?:\s*(?:&|and)\s*Usage)?|模型|モデル|모델|Modelle|Modèles|Modelos|Modelli|Modellen|Modeller|Modele|Modely|Mallit|Modellar|Mô hình|Модели|Модельдер|Моделі|मॉडल|মডেল|මාදිලි|โมเดล|Mga Model|Model)$/i;
 
 function installProviderManager(): void {
   let disposed = false;
@@ -99,38 +105,69 @@ function installProviderManager(): void {
   }
 
   function settingsRoots(): HTMLElement[] {
+    const scrollers = Array.from(document.querySelectorAll<HTMLElement>('[data-testid="settings-main-scroller"]'))
+      .filter((node) => isSettingsContent(node));
+    if (scrollers.length) return scrollers;
     const explicit = Array.from(document.querySelectorAll<HTMLElement>(SETTINGS_ROOT_SELECTOR))
       .filter((node) => isSettingsContent(node));
-    const settingsRoute = /^\/settings(?:\/|$)/i.test(window.location.pathname) ||
-      /^#\/?settings(?:\/|\?|$)/i.test(window.location.hash);
+    const settingsRoute = /^\/settings(?:-standalone)?(?:\/|$)/i.test(window.location.pathname) ||
+      /^#\/?settings(?:-standalone)?(?:\/|\?|$)/i.test(window.location.hash);
     if (explicit.length) return explicit;
     return settingsRoute && document.body ? [document.body] : [];
   }
 
+  function resolveMountFromHeading(root: HTMLElement, heading: HTMLElement): HTMLElement {
+    const title = heading.closest<HTMLElement>('h1,h2,h3,h4,[role="heading"]') ?? heading;
+    // The native title contains an inline refresh toolbar. Mount after the page's
+    // content sections instead of appending the manager beside that title.
+    for (let content = title.parentElement; content && root.contains(content); content = content.parentElement) {
+      const hasFollowingSection = Array.from(content.querySelectorAll<HTMLElement>('h2,h3,h4,[role="heading"]'))
+        .some((node) => !node.contains(heading) && isSettingsContent(node) &&
+          Boolean(title.compareDocumentPosition(node) & Node.DOCUMENT_POSITION_FOLLOWING));
+      if (hasFollowingSection) return content;
+      if (content === root) break;
+    }
+    const panel = heading.closest<HTMLElement>('[role="tabpanel"]');
+    if (panel && root.contains(panel)) return panel;
+    const section = heading.closest('section');
+    if (section && root.contains(section)) return section;
+    const titleContainer = title.parentElement;
+    if (!titleContainer || titleContainer === root) return root;
+    return titleContainer.parentElement && titleContainer.parentElement !== root &&
+      root.contains(titleContainer.parentElement)
+      ? titleContainer.parentElement : titleContainer;
+  }
+
   function findSettingsMount(): HTMLElement | null {
+    const modelsNavActive = Array.from(document.querySelectorAll<HTMLElement>(MODELS_NAV_ACTIVE_SELECTOR))
+      .some((node) => isVisible(node));
     for (const root of settingsRoots()) {
+      // 1. Prefer locale-independent Models screen markers (Antigravity 2.43+ split Models / Usage).
+      const marker = Array.from(root.querySelectorAll<HTMLElement>(MODELS_CONTENT_MARKER_SELECTOR))
+        .find((node) => isSettingsContent(node));
+      if (marker) {
+        for (let ancestor = marker.parentElement; ancestor && root.contains(ancestor); ancestor = ancestor.parentElement) {
+          const pageHeading = Array.from(ancestor.querySelectorAll<HTMLElement>(PAGE_HEADING_SELECTOR))
+            .find((node) => isSettingsContent(node) &&
+              Boolean(node.compareDocumentPosition(marker) & Node.DOCUMENT_POSITION_FOLLOWING));
+          if (pageHeading) return ancestor;
+          if (ancestor === root) break;
+        }
+        return marker.parentElement && root.contains(marker.parentElement) ? marker.parentElement : root;
+      }
+
+      // 2. Match explicit/localized Models heading (handles legacy "Models & Usage" and sidebar-less mobile views).
       const heading = Array.from(root.querySelectorAll<HTMLElement>('h1,h2,h3,h4,[role="heading"],div,span'))
         .find((node) => node.children.length === 0 && MODELS_HEADING.test(node.textContent?.trim() || '') &&
           isSettingsContent(node));
-      if (!heading) continue;
-      const title = heading.closest<HTMLElement>('h1,h2,h3,h4,[role="heading"]') ?? heading;
-      // The native title contains an inline refresh toolbar. Mount after the page's
-      // content sections instead of appending the manager beside that title.
-      for (let content = title.parentElement; content && root.contains(content); content = content.parentElement) {
-        const hasFollowingSection = Array.from(content.querySelectorAll<HTMLElement>('h2,h3,h4,[role="heading"]'))
-          .some((node) => !node.contains(heading) && isSettingsContent(node) &&
-            Boolean(title.compareDocumentPosition(node) & Node.DOCUMENT_POSITION_FOLLOWING));
-        if (hasFollowingSection) return content;
-        if (content === root) break;
+      if (heading) return resolveMountFromHeading(root, heading);
+
+      // 3. Fallback when sidebar confirms the Models screen is active in settings-main-scroller.
+      if (modelsNavActive && root.matches('[data-testid="settings-main-scroller"]')) {
+        const pageHeading = Array.from(root.querySelectorAll<HTMLElement>(PAGE_HEADING_SELECTOR))
+          .find((node) => isSettingsContent(node) && !node.closest('[data-testid="models-quota-section"]'));
+        if (pageHeading) return resolveMountFromHeading(root, pageHeading);
       }
-      const panel = heading.closest<HTMLElement>('[role="tabpanel"]');
-      if (panel && root.contains(panel)) return panel;
-      const section = heading.closest('section');
-      if (section && root.contains(section)) return section;
-      const titleContainer = title.parentElement;
-      if (!titleContainer || titleContainer === root) return root;
-      return titleContainer.parentElement && root.contains(titleContainer.parentElement)
-        ? titleContainer.parentElement : titleContainer;
     }
     return null;
   }
@@ -277,7 +314,7 @@ function installProviderManager(): void {
         subtree: true,
         characterData: true,
         attributes: true,
-        attributeFilter: ['hidden', 'aria-hidden', 'class', 'style', 'data-state'],
+        attributeFilter: ['hidden', 'aria-hidden', 'aria-current', 'class', 'style', 'data-state'],
       });
     }
     window.addEventListener('pagehide', teardown, { once: true });

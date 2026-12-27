@@ -76,10 +76,12 @@ const EFFORT_LABELS: Record<string, string> = {
 };
 /** Configured keys are free-form; an unknown key is shown as written. */
 const effortLabel = (effort: string): string => EFFORT_LABELS[effort] ?? effort;
+// Standalone 2.42 reserves coordinator, orchestrator, and worker-agy IDs during synthesis and aliasing.
 const isNativeOrchestratorId = (id: string): boolean =>
   id === 'gemini-pro-coordinator' ||
   id === 'gemini-pro-orchestrator' ||
-  id.startsWith('gemini-pro-orchestrator-');
+  id.startsWith('gemini-pro-orchestrator-') ||
+  id === 'gemini-flash-worker-agy';
 const COLLECTIONS = ['models', 'availableModels', 'available_models'] as const;
 const GROUP_COLLECTIONS = ['groupedModels', 'grouped_models'] as const;
 const object = (value: unknown): value is Record<string, unknown> =>

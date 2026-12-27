@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { mapGeminiToOpenAI } from '../proxy/translators/openai';
 import { mapGeminiToAnthropic } from '../proxy/translators/anthropic';
-import { omitUnsupportedToolImages } from '../proxy/translators/images';
+import { omitUnsupportedToolImages, omitUnsupportedUserImages } from '../proxy/translators/images';
 import { detectModelCapabilities } from '../proxy/modelUtils';
 
 const PNG = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGP4z8AAAAMBAQDJ/pLvAAAAAElFTkSuQmCC';
@@ -100,6 +100,85 @@ describe('omitUnsupportedToolImages', () => {
       expect(serialized).not.toContain('image_url');
       expect(serialized).not.toContain('"type":"image"');
       expect(serialized).not.toContain(PNG);
+      expect(serialized).toContain('Image omitted');
+    }
+  });
+});
+
+describe('omitUnsupportedUserImages', () => {
+  it('returns the identical body for a vision-capable model', () => {
+    const body = {
+      contents: [{ role: 'user', parts: [{ inlineData: { mimeType: 'image/png', data: PNG } }] }],
+    } as GeminiRequest;
+    expect(omitUnsupportedUserImages(body, true)).toBe(body);
+  });
+
+  it('returns the identical body when only nested tool images exist', () => {
+    const body = { contents: toolResultTurn(nestedImage()) } as GeminiRequest;
+    expect(omitUnsupportedUserImages(body, false)).toBe(body);
+  });
+
+  it('replaces direct user images with one placeholder per message while preserving text and other turns', () => {
+    const body = {
+      contents: [
+        {
+          role: 'user',
+          parts: [
+            { text: 'Look at this:' },
+            { inlineData: { mimeType: 'image/png', data: PNG } },
+          ],
+        },
+        { role: 'model', parts: [{ text: 'Got it.' }] },
+        {
+          role: 'user',
+          parts: [
+            { fileData: { mimeType: 'image/jpeg', fileUri: 'https://images.example.test/a.jpg' } },
+            { fileData: { fileUri: 'data:image/png;base64,' + PNG } },
+            { text: 'Second turn.' },
+          ],
+        },
+      ],
+    } as GeminiRequest;
+    const result = omitUnsupportedUserImages(body, false);
+    const serialized = JSON.stringify(result);
+    expect(serialized).not.toContain(PNG);
+    expect(serialized).not.toContain('https://images.example.test/a.jpg');
+    expect(serialized).toContain('Look at this:');
+    expect(serialized).toContain('Second turn.');
+    expect(serialized).toContain('Got it.');
+    expect(serialized.match(/Image omitted/g)).toHaveLength(2);
+    // The original history is not mutated.
+    expect(JSON.stringify(body)).toContain(PNG);
+  });
+
+  it('leaves functionResponse images and non-image attachments untouched', () => {
+    const body = {
+      contents: [
+        ...toolResultTurn(nestedImage()),
+        {
+          role: 'user',
+          parts: [{ inlineData: { mimeType: 'text/plain', data: 'aGk=' } }, { text: 'no image here' }],
+        },
+      ],
+    } as GeminiRequest;
+    expect(omitUnsupportedUserImages(body, false)).toBe(body);
+  });
+
+  it('strips direct user images before either OpenAI or Anthropic translation', () => {
+    const body = omitUnsupportedUserImages(
+      {
+        contents: [
+          { role: 'user', parts: [{ text: 'See:' }, { inlineData: { mimeType: 'image/png', data: PNG } }] },
+        ],
+      } as GeminiRequest,
+      false,
+    );
+    for (const translated of [mapGeminiToOpenAI(body, 'x'), mapGeminiToAnthropic(body, 'x')]) {
+      const serialized = JSON.stringify(translated.messages);
+      expect(serialized).not.toContain('image_url');
+      expect(serialized).not.toContain('"type":"image"');
+      expect(serialized).not.toContain(PNG);
+      expect(serialized).toContain('See:');
       expect(serialized).toContain('Image omitted');
     }
   });

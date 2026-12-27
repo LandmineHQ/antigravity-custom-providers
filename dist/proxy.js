@@ -789,6 +789,175 @@ function forwardCloudCodeExperiments(req, res, body, targetUrl, roleIds) {
         googleReq.write(body);
     googleReq.end();
 }
+const AICODE_PROXY_PREFIX = '/__aicode';
+const AICODE_UPSTREAM_ORIGIN = 'https://aicode.googleapis.com';
+const REMOTE_LIST_MODELS_PATH = /^\/v1[a-z0-9]*\/remote:listAvailableModels$/;
+function remoteAgentModelSeeds() {
+    try {
+        const runtime = providerRuntime();
+        if (runtime) {
+            return runtime.nativeCatalog().variants.map((variant) => ({
+                placeholderId: variant.placeholderId,
+                placeholderValue: variant.placeholderValue,
+                modelId: variant.catalogId,
+                displayName: variant.displayName,
+                ...(typeof variant.model.description === 'string' && variant.model.description
+                    ? { description: variant.model.description }
+                    : {}),
+            }));
+        }
+        const models = loadCustomModels();
+        if (!models.length)
+            return [];
+        const identities = modelIdentities(models);
+        const seeds = [];
+        for (const model of models) {
+            const identity = identities.get(model.name);
+            if (!identity?.placeholderId && identity?.placeholderValue === undefined)
+                continue;
+            seeds.push({
+                placeholderId: identity.placeholderId,
+                placeholderValue: identity.placeholderValue,
+                modelId: identity.catalogId,
+                displayName: (0, modelCatalog_1.fallbackModelDisplayName)(model),
+                ...(model.description ? { description: model.description } : {}),
+            });
+        }
+        return seeds;
+    }
+    catch (error) {
+        electron_log_1.default.warn('[Proxy] Custom models unavailable for remote:listAvailableModels; forwarding unchanged:', error);
+        return [];
+    }
+}
+/**
+ * Forward AICode requests redirected under `/__aicode` to `https://aicode.googleapis.com`.
+ * Only `remote:listAvailableModels` is buffered to append custom model placeholder enums so
+ * Standalone 2.42's remote-agent whitelist keeps custom models enabled; all other AICode paths
+ * stream through unchanged.
+ */
+function forwardAICodeRequest(req, res, body, upstreamPath, search) {
+    if (!upstreamPath.startsWith('/') || /^[\\/]{2}/.test(upstreamPath)) {
+        res.writeHead(400, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ error: { message: 'Invalid AICode request target' } }));
+        return;
+    }
+    let parsedUrl;
+    try {
+        parsedUrl = new URL(upstreamPath + search, AICODE_UPSTREAM_ORIGIN);
+    }
+    catch {
+        res.writeHead(400, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ error: { message: 'Invalid AICode request target' } }));
+        return;
+    }
+    if (parsedUrl.origin !== AICODE_UPSTREAM_ORIGIN) {
+        res.writeHead(400, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ error: { message: 'Invalid AICode request target' } }));
+        return;
+    }
+    const fwdHeaders = forwardingHeaders(req.headers);
+    fwdHeaders['host'] = parsedUrl.host;
+    if (body.length > 0) {
+        fwdHeaders['content-length'] = String(body.length);
+    }
+    else if (req.method === 'GET' || req.method === 'HEAD') {
+        delete fwdHeaders['content-length'];
+    }
+    else {
+        fwdHeaders['content-length'] = '0';
+    }
+    const shouldInjectRemoteModels = (req.method === 'GET' || req.method === 'POST') && REMOTE_LIST_MODELS_PATH.test(upstreamPath);
+    const seeds = shouldInjectRemoteModels ? remoteAgentModelSeeds() : [];
+    const interceptRemoteModels = shouldInjectRemoteModels && seeds.length > 0;
+    if (interceptRemoteModels) {
+        delete fwdHeaders['accept-encoding'];
+    }
+    let responded = false;
+    const fail = (status, message) => {
+        if (responded || stoppingProxy || res.destroyed || res.writableEnded || res.socket?.destroyed)
+            return;
+        responded = true;
+        if (res.headersSent) {
+            res.destroy();
+            return;
+        }
+        res.writeHead(status, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ error: { message } }));
+    };
+    const upstreamReq = https.request(parsedUrl, { method: req.method, headers: fwdHeaders }, (upstreamRes) => {
+        if (!interceptRemoteModels) {
+            responded = true;
+            res.writeHead(upstreamRes.statusCode || 502, forwardingHeaders(upstreamRes.headers));
+            upstreamRes.pipe(res);
+            upstreamRes.on('error', () => {
+                if (!res.destroyed)
+                    res.destroy();
+            });
+            return;
+        }
+        const chunks = [];
+        let length = 0;
+        let overflow = false;
+        upstreamRes.on('data', (chunk) => {
+            if (overflow)
+                return;
+            const bytes = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+            length += bytes.length;
+            if (length > 8 * 1024 * 1024) {
+                overflow = true;
+                fail(502, 'Upstream AICode model list exceeded 8 MB');
+                upstreamReq.destroy();
+                return;
+            }
+            chunks.push(bytes);
+        });
+        upstreamRes.on('error', () => fail(502, 'Upstream AICode response error'));
+        upstreamRes.on('aborted', () => fail(502, 'Upstream AICode response aborted'));
+        upstreamRes.on('end', () => {
+            if (overflow || responded || stoppingProxy || res.destroyed || res.writableEnded || res.socket?.destroyed) {
+                return;
+            }
+            responded = true;
+            const rawBody = Buffer.concat(chunks);
+            const resHeaders = forwardingHeaders(upstreamRes.headers);
+            let outBody = rawBody;
+            resHeaders['content-length'] = String(rawBody.length);
+            const encoding = upstreamRes.headers['content-encoding'];
+            const uncompressed = !encoding || String(encoding).toLowerCase() === 'identity';
+            if (upstreamRes.statusCode && upstreamRes.statusCode >= 200 && upstreamRes.statusCode < 300 && uncompressed) {
+                try {
+                    const parsed = JSON.parse(rawBody.toString('utf8'));
+                    const merged = (0, modelCatalog_1.mergeRemoteAgentModelOptions)(parsed, seeds);
+                    if (merged.changed) {
+                        outBody = Buffer.from(JSON.stringify(merged.payload), 'utf8');
+                        delete resHeaders['content-encoding'];
+                        resHeaders['content-length'] = String(outBody.length);
+                        electron_log_1.default.info(`[Proxy] Injected custom models into remote:listAvailableModels: +${merged.added} of ${seeds.length}`);
+                    }
+                }
+                catch {
+                    /* Malformed or non-JSON upstream responses pass through unchanged. */
+                }
+            }
+            res.writeHead(upstreamRes.statusCode || 502, resHeaders);
+            res.end(outBody);
+        });
+    });
+    upstreamReq.setTimeout(interceptRemoteModels ? 30000 : 60000, () => {
+        fail(504, 'Upstream AICode request timed out');
+        upstreamReq.destroy();
+    });
+    upstreamReq.on('error', (error) => fail(502, error.message));
+    res.once('close', () => {
+        if (!res.writableFinished)
+            upstreamReq.destroy();
+    });
+    trackUpstream(upstreamReq);
+    if (body.length > 0)
+        upstreamReq.write(body);
+    upstreamReq.end();
+}
 function proxyToGoogle(req, res, reqBody, nativeSubagent) {
     const generation = req.url.includes('generateContent') || req.url.includes('streamGenerateContent');
     const cloudCode = req.url.includes('v1internal') || req.url.includes('daily-cloudcode');
@@ -1084,12 +1253,12 @@ function downloadFileContent(url, authHeader) {
     });
 }
 // ─── Custom Model Request Handler ─────────────────────────────────────────
-function handleCustomModelRequest(res, model, body, isStream, cloudEnvelope = true) {
+function handleCustomModelRequest(res, model, body, isStream, cloudEnvelope = true, requestType) {
     if (res.destroyed || res.writableEnded || rejectDuringShutdown(res))
         return;
     // Subagent and other list-selected paths hand over a catalog model, which carries no secret.
     const authenticated = providerRuntime()?.withCredentials(model) ?? model;
-    void (0, customRequest_1.runCustomModelRequest)(res, authenticated, body, isStream, loadDispatchModels(), cloudEnvelope);
+    void (0, customRequest_1.runCustomModelRequest)(res, authenticated, body, isStream, loadDispatchModels(), cloudEnvelope, 'request', requestType);
 }
 function readVarint(buf, offset) {
     let result = 0;
@@ -1426,6 +1595,12 @@ function handleRequest(req, res) {
             res.end(JSON.stringify({ error: 'Missing ls parameter' }));
             return;
         }
+        // 0b. Route AICode traffic redirected via AICODE_ENDPOINT_URL (path-scoped under /__aicode)
+        if (requestUrl.pathname === AICODE_PROXY_PREFIX || requestUrl.pathname.startsWith(`${AICODE_PROXY_PREFIX}/`)) {
+            const upstreamPath = requestUrl.pathname.slice(AICODE_PROXY_PREFIX.length) || '/';
+            forwardAICodeRequest(req, res, fullBody, upstreamPath, requestUrl.search);
+            return;
+        }
         // 1. Intercept /v1internal:fetchAvailableModels
         if (req.url.includes('/v1internal:fetchAvailableModels')) {
             electron_log_1.default.info('[Proxy] Intercepting fetchAvailableModels request');
@@ -1580,9 +1755,18 @@ function handleRequest(req, res) {
                 const reqJson = JSON.parse(bodyStr);
                 const modelName = reqJson.model;
                 const modelId = reqJson.modelId ?? reqJson.model_id;
+                const innerRequest = reqJson.request && typeof reqJson.request === 'object' && !Array.isArray(reqJson.request)
+                    ? reqJson.request
+                    : undefined;
+                const requestType = [
+                    reqJson.requestType,
+                    reqJson.request_type,
+                    innerRequest?.requestType,
+                    innerRequest?.request_type,
+                ].find((value) => typeof value === 'string' && value.length > 0);
                 // Type and size separate an ordinary chat turn from a compaction/checkpoint hook and show
                 // how much context the provider was asked to absorb before it stalled.
-                electron_log_1.default.info(`[Proxy] Cloud Code generation request model: ${modelName}, modelId: ${modelId}, requestType: ${String(reqJson.requestType ?? reqJson.request_type ?? '')}, bytes: ${Buffer.byteLength(bodyStr)}, url: ${req.url}, bodyKeys: ${Object.keys(reqJson).join(',')}`);
+                electron_log_1.default.info(`[Proxy] Cloud Code generation request model: ${modelName}, modelId: ${modelId}, requestType: ${String(requestType ?? '')}, bytes: ${Buffer.byteLength(bodyStr)}, url: ${req.url}, bodyKeys: ${Object.keys(reqJson).join(',')}`);
                 {
                     const customModels = loadCustomModels();
                     const actualGeminiBody = { ...(reqJson.request || reqJson) };
@@ -1604,7 +1788,7 @@ function handleRequest(req, res) {
                         const isStream = req.url.includes('streamGenerateContent') || req.url.includes('alt=sse');
                         // Resolve fileData URIs then route to translator
                         resolveFileData(prepared.body, req.headers, res).then(() => {
-                            handleCustomModelRequest(res, matchedCustomModel, prepared.body, isStream);
+                            handleCustomModelRequest(res, matchedCustomModel, prepared.body, isStream, true, requestType);
                         });
                         return;
                     }

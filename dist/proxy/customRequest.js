@@ -164,6 +164,16 @@ async function boundedErrorBody(upstream) {
     }
     return Buffer.concat(chunks).toString('utf8').trim();
 }
+/** Keep a bounded raw upstream error body for local display while redacting credentials. */
+function formatUpstreamErrorBody(body, maxLength = 2000, secrets = []) {
+    let text = body.replace(/(sk-[A-Za-z0-9._-]{6,}|Bearer\s+[A-Za-z0-9._-]+)/gi, '<redacted>');
+    for (const secret of secrets) {
+        if (typeof secret === 'string' && secret.length >= 6) {
+            text = text.split(secret).join('<redacted>');
+        }
+    }
+    return text.replace(/[\u0000-\u001f\u007f]/g, ' ').trim().slice(0, maxLength);
+}
 /** Classify a genuine upstream context-limit rejection without exposing provider text. */
 function contextLimitErrorHint(body) {
     let message = body;
@@ -187,6 +197,32 @@ function contextLimitErrorHint(body) {
     const contextLimit = /context[_ ]length[_ ]exceeded|context[_ ]length|context window|context_window|too many (?:input )?tokens|prompt (?:is too long|tokens? exceed|length exceed)|input (?:is too long|tokens? exceed)|maximum number of tokens|max model length|max_(?:input_)?tokens.*(?:exceed|limit|maximum)|(?:exceed|over).*max_(?:input_)?tokens/i.test(message);
     return contextLimit
         ? ' Upstream context limit reached. Compact this conversation in Antigravity, start a new conversation, or lower the configured output-token reserve.'
+        : '';
+}
+/** Classify an upstream image-modality rejection without exposing provider text. */
+function imageInputErrorHint(body) {
+    let message = body;
+    if (message.startsWith('{') || message.startsWith('[')) {
+        try {
+            const data = JSON.parse(message);
+            message = [
+                typeof data?.error === 'object' ? data.error?.message : undefined,
+                typeof data?.error === 'object' ? data.error?.type : undefined,
+                typeof data?.error === 'object' ? data.error?.code : undefined,
+                data?.message,
+                data?.code,
+                ...(Array.isArray(data?.errors) ? data.errors.flatMap((item) => [item?.message, item?.code]) : []),
+            ]
+                .filter((value) => typeof value === 'string')
+                .join('\n');
+        }
+        catch {
+            // Keep raw text for non-JSON error bodies.
+        }
+    }
+    const imageUnsupported = /unsupported[_ ]input[_ ]modality|does not support image|\bimage(?:[_ ]url|[_ ]inputs?|[_ ]content|[_ ]attachments?)?\b[^.\n]{0,40}\b(?:not supported|unsupported|not allowed)\b|\b(?:not supported|unsupported)\b[^.\n]{0,40}\bimage(?:s|[_ ]url|[_ ]inputs?)?\b|no endpoints found that support image|input_image[^.\n]{0,40}(?:not supported|unsupported|not allowed)/i.test(message);
+    return imageUnsupported
+        ? ' Upstream rejected image input: this model or endpoint does not accept images. Choose a model with image input enabled, or start a new conversation without image attachments.'
         : '';
 }
 /** Classify schema errors without returning provider text, credentials or echoed prompts. */
@@ -257,7 +293,7 @@ function waitForDrain(res) {
     });
 }
 /** Retry only the selected model, and never replay after any model output was received. */
-async function runCustomModelRequest(res, primary, originalBody, isStream, allModels, cloudEnvelope = true, kind = 'request') {
+async function runCustomModelRequest(res, primary, originalBody, isStream, allModels, cloudEnvelope = true, kind = 'request', requestType) {
     // A keyless provider dispatch only ever becomes an opaque 401 upstream, so surface it once here.
     if (!primary.apiKey && !primary.allowUnauthorized && !primary.rawUrl
         && !(primary.googleAccounts && primary.googleAccounts.length))
@@ -278,7 +314,9 @@ async function runCustomModelRequest(res, primary, originalBody, isStream, allMo
         return;
     }
     // Resolve once before translating; retries preserve the selected model's choice.
-    const compactionEffort = (0, requestOptions_1.isAntigravityCompactionRequest)(originalBody) ? primary.compactionReasoningEffort : undefined;
+    const compactionRequest = (0, requestOptions_1.isAntigravityCompactionRequest)(originalBody);
+    const compactionEffort = compactionRequest ? primary.compactionReasoningEffort : undefined;
+    const checkpointRequest = compactionRequest || (typeof requestType === 'string' && requestType.toLowerCase() === 'checkpoint');
     const toolSchemas = (0, utils_1.collectToolSchemas)(originalBody);
     const artifactContext = (0, artifactMetadata_1.collectArtifactContext)(originalBody, toolSchemas);
     const controller = new AbortController();
@@ -293,6 +331,7 @@ async function runCustomModelRequest(res, primary, originalBody, isStream, allMo
         requestBytes = 0;
     }
     let emittedParts = 0;
+    let notedCheckpointImageGuard = false;
     /** Cleared by the first forwarded part: from then on only the idle timeout may end the attempt. */
     let responseStartTimer;
     controllers.add(controller);
@@ -417,6 +456,7 @@ async function runCustomModelRequest(res, primary, originalBody, isStream, allMo
                         const outputBudget = model.maxOutputTokens ??
                             Number(originalBody.generationConfig?.maxOutputTokens ||
                                 (model.contextWindow ? Math.min(4000, Math.max(1, Math.floor(model.contextWindow / 4))) : 0));
+                        const effectiveModel = outputBudget ? { ...model, maxOutputTokens: outputBudget } : model;
                         // The IDE can omit thought parts when replaying completed tool calls.
                         // Recover only this conversation/provider's matching turn before translating.
                         const history = format === 'openai' ? reasoningReplay_1.reasoningReplayCache.restore(originalBody, model) : originalBody;
@@ -424,17 +464,25 @@ async function runCustomModelRequest(res, primary, originalBody, isStream, allMo
                         const prompted = (0, requestOptions_1.appendModelSystemPrompt)(history, model.systemPrompt);
                         // A text-only provider fails the whole request when it receives an image,
                         // so strip tool-result media the model cannot use before translating.
+                        // Automatic checkpoint/summarization requests also replay historical user
+                        // attachments; replace those with placeholder text for text-only models so
+                        // compaction is not blocked by images the user cannot remove from history.
                         // Google's native format already carried nested tool media, so it keeps
-                        // its bytes to stay identical to the pre-fix behaviour. Replayed thought
-                        // parts sit on model turns and the guard only rewrites user tool results,
-                        // so the order here does not affect recovery.
-                        const guardedBody = format === 'google'
+                        // its bytes to stay identical to the pre-fix behaviour outside checkpoints.
+                        const supportsImages = (0, modelUtils_1.detectModelCapabilities)(model).supportsImages;
+                        const toolGuarded = format === 'google' && !(checkpointRequest && !supportsImages)
                             ? prompted
-                            : (0, images_1.omitUnsupportedToolImages)(prompted, (0, modelUtils_1.detectModelCapabilities)(model).supportsImages);
+                            : (0, images_1.omitUnsupportedToolImages)(prompted, supportsImages);
+                        const guardedBody = checkpointRequest && !supportsImages
+                            ? (0, images_1.omitUnsupportedUserImages)(toolGuarded, supportsImages)
+                            : toolGuarded;
+                        if (checkpointRequest && !supportsImages && guardedBody !== prompted && !notedCheckpointImageGuard) {
+                            notedCheckpointImageGuard = true;
+                            electron_log_1.default.info(`[Proxy] Checkpoint request for text-only model ${effectiveModel.displayName || effectiveModel.name}: omitted unsupported images with placeholder text.`);
+                        }
                         // Context compaction belongs to Antigravity and the upstream provider:
                         // the proxy forwards the full guarded history without estimating, trimming
                         // or locally rejecting it based on token budget guesses.
-                        const effectiveModel = outputBudget ? { ...model, maxOutputTokens: outputBudget } : model;
                         payload = (0, requestOptions_1.applyRequestOptions)(registry.translateRequest(model.provider, guardedBody, externalName, format, stateKey), effectiveModel, format, isStream, compactionEffort);
                         const target = cloudCode || model.rawUrl
                             ? model.apiUrl
@@ -514,16 +562,21 @@ async function runCustomModelRequest(res, primary, originalBody, isStream, allMo
                             ? await boundedErrorBody(upstream)
                             : '';
                         // Provider-side failures are otherwise opaque to the user; keep a bounded, redacted copy.
+                        const redactedSecrets = [
+                            model.apiKey,
+                            ...Object.entries(model.customHeaders || {})
+                                .filter(([key]) => /auth|key|token|secret/i.test(key))
+                                .map(([, value]) => value),
+                        ];
+                        const upstreamErrorDetail = !cloudCode && errorBody ? formatUpstreamErrorBody(errorBody, 2000, redactedSecrets) : '';
                         if (!cloudCode && errorBody)
-                            electron_log_1.default.warn(`[Proxy] Provider ${status} response at ${new Date().toISOString()} (${model.name}): ${errorBody
-                                .replace(/(sk-[A-Za-z0-9._-]{6,}|Bearer\s+[A-Za-z0-9._-]+)/g, '<redacted>')
-                                .replace(/[\u0000-\u001f\u007f]/g, ' ')
-                                .slice(0, 400)}`);
+                            electron_log_1.default.warn(`[Proxy] Provider ${status} response at ${new Date().toISOString()} (${model.name}): ${formatUpstreamErrorBody(errorBody, 400, redactedSecrets)}`);
                         const decision = cloudCode && (0, googlePoolFailover_1.isGoogleQuotaFailure)(status, errorBody)
                             ? (0, googlePoolPolicy_1.classifyGoogleRateLimit)(errorBody, upstream.headers['retry-after'])
                             : undefined;
                         const retryAfter = decision?.retryAfterMs ?? (0, requestOptions_1.parseRetryAfter)(upstream.headers['retry-after']);
                         const schemaHint = status === 400 || status === 422 ? toolSchemaErrorHint(errorBody) : '';
+                        const imageHint = status === 400 || status === 422 ? imageInputErrorHint(errorBody) : '';
                         const contextHint = status === 400 || status === 413 || status === 422 ? contextLimitErrorHint(errorBody) : '';
                         upstream.destroy();
                         throw new UpstreamError(`${cloudCode
@@ -532,7 +585,9 @@ async function runCustomModelRequest(res, primary, originalBody, isStream, allMo
                                 : (0, googleAccessErrors_1.describeGoogleAccessError)(status).message
                             : opencode && [401, 403].includes(status)
                                 ? (0, providers_1.describeOpencodeAccessError)(status, errorBody)
-                                : `Upstream returned HTTP ${status}.`}${schemaHint}${contextHint}`, status, !!decision || status === 408 || status === 429 || status >= 500, retryAfter, decision);
+                                : upstreamErrorDetail
+                                    ? `Upstream returned HTTP ${status}: ${upstreamErrorDetail}`
+                                    : `Upstream returned HTTP ${status}.`}${schemaHint}${imageHint}${contextHint}`, status, !!decision || status === 408 || status === 429 || status >= 500, retryAfter, decision);
                     }
                     if (isStream && String(upstream.headers['content-type']).includes('text/event-stream')) {
                         const decoder = new string_decoder_1.StringDecoder('utf8');

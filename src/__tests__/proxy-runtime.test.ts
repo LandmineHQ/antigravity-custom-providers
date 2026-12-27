@@ -643,7 +643,7 @@ describe('real upstream HTTP routing', () => {
   });
 
   it.each([400, 422])(
-    'explains an upstream HTTP %i tool-schema rejection without exposing its body',
+    'passes through an upstream HTTP %i tool-schema rejection with an upstream prefix and schema hint',
     async (status) => {
       let attempts = 0;
       const upstream = await serve((_req, res) => {
@@ -653,22 +653,22 @@ describe('real upstream HTTP routing', () => {
           JSON.stringify({
             error: {
               message:
-                "Tool 18 function has invalid 'parameters' schema: '1' is not of type 'integer'. On schema['properties']['ServerName']['minLength']: '1'. Echo: secret-test-token private-user-file-content",
-              echoedKey: 'secret-test-token',
-              privateContent: 'private-user-file-content',
+                "Tool 18 function has invalid 'parameters' schema: '1' is not of type 'integer'. On schema['properties']['ServerName']['minLength']: '1'. Token: sk-secret-test-token Bearer abcdef123456",
             },
           }),
         );
       });
       const response = await fetch(await proxy([model(upstream, { maxRetries: 2 })]));
-      const text = await response.text();
+      const payload = (await response.json()) as { error: { message: string } };
       expect(response.status).toBe(status);
       expect(attempts).toBe(1);
-      expect(text).toContain('Tool schema rejected');
-      expect(text).toContain('minLength');
-      expect(text).not.toContain('secret-test-token');
-      expect(text).not.toContain('private-user-file-content');
-      expect(text).not.toContain('ServerName');
+      expect(payload.error.message).toContain(`Upstream returned HTTP ${status}: `);
+      expect(payload.error.message).toContain('ServerName');
+      expect(payload.error.message).toContain('Tool schema rejected');
+      expect(payload.error.message).toContain('minLength');
+      expect(payload.error.message).not.toContain('sk-secret-test-token');
+      expect(payload.error.message).not.toContain('abcdef123456');
+      expect(payload.error.message).toContain('<redacted>');
     },
   );
 
@@ -684,7 +684,9 @@ describe('real upstream HTTP routing', () => {
         signal: AbortSignal.timeout(3000),
       });
       expect(response.status).toBe(400);
-      expect(await response.text()).toBe('{"error":{"message":"Upstream returned HTTP 400."}}');
+      const payload = (await response.json()) as { error: { message: string } };
+      expect(payload.error.message).toMatch(/^Upstream returned HTTP 400: private-user-file-content/);
+      expect(payload.error.message.length).toBeLessThanOrEqual('Upstream returned HTTP 400: '.length + 2000);
     },
   );
 
@@ -2070,8 +2072,31 @@ describe('provider and configuration contracts', () => {
     }
   });
 
+  it('passes through an upstream HTTP 401 error body with an upstream prefix while redacting tokens', async () => {
+    const upstream = await serve((_req, res) => {
+      res.writeHead(401, { 'Content-Type': 'application/json' });
+      res.end(
+        JSON.stringify({
+          error: {
+            message: '[client] This API key is disabled (key=sk-live1234567890)',
+            type: 'authentication_error',
+            code: 'api_key_disabled',
+          },
+        }),
+      );
+    });
+    const response = await fetch(await proxy([model(upstream, { maxRetries: 2 })]));
+    const payload = (await response.json()) as { error: { message: string } };
+    expect(response.status).toBe(401);
+    expect(payload.error.message).toMatch(/^Upstream returned HTTP 401: /);
+    expect(payload.error.message).toContain('[client] This API key is disabled');
+    expect(payload.error.message).toContain('api_key_disabled');
+    expect(payload.error.message).not.toContain('sk-live1234567890');
+    expect(payload.error.message).toContain('<redacted>');
+  });
+
   it.each([400, 413, 422])(
-    'explains a genuine upstream HTTP %i context-limit rejection without exposing its body',
+    'passes through an upstream HTTP %i context-limit rejection with an upstream prefix and hint',
     async (status) => {
       let attempts = 0;
       const upstream = await serve((_req, res) => {
@@ -2082,7 +2107,7 @@ describe('provider and configuration contracts', () => {
             error: {
               code: 'context_length_exceeded',
               message:
-                'This model maximum context length is 128000 tokens. However, your messages resulted in 140000 tokens. Echo: secret-sentinel',
+                'This model maximum context length is 128000 tokens. However, your messages resulted in 140000 tokens.',
             },
           }),
         );
@@ -2091,11 +2116,51 @@ describe('provider and configuration contracts', () => {
       const text = await response.text();
       expect(response.status).toBe(status);
       expect(attempts).toBe(1);
-      expect(text).toContain('Upstream returned HTTP ' + status + '.');
+      expect(text).toContain('Upstream returned HTTP ' + status + ': ');
+      expect(text).toContain('context_length_exceeded');
       expect(text).toContain('Upstream context limit reached. Compact this conversation in Antigravity');
-      expect(text).not.toContain('secret-sentinel');
     },
   );
+
+  it.each([400, 422])(
+    'passes through an upstream HTTP %i image-modality rejection with an upstream prefix and hint',
+    async (status) => {
+      let attempts = 0;
+      const upstream = await serve((_req, res) => {
+        attempts++;
+        res.writeHead(status, { 'Content-Type': 'application/json' });
+        res.end(
+          JSON.stringify({
+            error: {
+              message:
+                '[club-auto] model "dsflash-high" does not support image inputs; use kimi-k3, kimi-k3.1-pro, advanced, or vision (param: input[0].content[1])',
+              type: 'invalid_request_error',
+              code: 'unsupported_input_modality',
+            },
+          }),
+        );
+      });
+      const response = await fetch(await proxy([model(upstream, { maxRetries: 2 })]));
+      const text = await response.text();
+      expect(response.status).toBe(status);
+      expect(attempts).toBe(1);
+      expect(text).toContain('Upstream returned HTTP ' + status + ': ');
+      expect(text).toContain('unsupported_input_modality');
+      expect(text).toContain('Upstream rejected image input: this model or endpoint does not accept images.');
+    },
+  );
+
+  it('passes through plain-text image-modality rejections with an upstream prefix and hint', async () => {
+    const upstream = await serve((_req, res) => {
+      res.writeHead(400, { 'Content-Type': 'text/plain' });
+      res.end('Input image not supported by this model.');
+    });
+    const response = await fetch(await proxy([model(upstream, { maxRetries: 2 })]));
+    const text = await response.text();
+    expect(response.status).toBe(400);
+    expect(text).toContain('Upstream returned HTTP 400: Input image not supported by this model.');
+    expect(text).toContain('Upstream rejected image input');
+  });
 
   it('allows only one circuit probe after cooldown and honors numeric or HTTP-date Retry-After', () => {
     let now = 100;

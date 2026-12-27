@@ -126,7 +126,7 @@ describe('provider runtime/native selection integration', () => {
     const selected = runtime.resolve([variant.catalogId], provenance);
     expect(selected.kind).toBe('custom'); if (selected.kind === 'custom') expect(selected.source).toBe('session');
     expect(runtime.resolve(['official-native'], { explicitlySelectedNative: true })).toEqual({ kind: 'origin', source: 'explicit-native' });
-    const internal = runtime.resolve([variant.catalogId], { ...provenance, requestType: 'checkpoint', isInternal: true }); expect(internal.kind).toBe('custom');
+    const internal = runtime.resolve([variant.catalogId], { ...provenance, requestType: 'context_check', isInternal: true }); expect(internal.kind).toBe('custom');
     if (internal.kind === 'custom') { expect(internal.source).toBe('internal-rule'); expect(internal.model.modelRecordId).toBe(SECOND); }
   });
   it('does not resurrect old JSON models after YAML provider mode has been activated', () => {
@@ -380,7 +380,7 @@ describe('production proxy to local API mocks', () => {
     const experiments = modelCatalog.mergeOrchestratorModelRoles({ flags: [upstreamFlag] }, catalog.roles);
     const roles = JSON.parse((experiments.payload as { flags: { stringValue: string }[] }).flags[0].stringValue);
     const eligible = (ids: string[]) => catalog.variants.filter((variant) =>
-      ids.includes(variant.catalogId.replace(/-(low|medium|high|xhigh|max)$/, '')));
+      ids.includes(variant.catalogId.replace(/-(none|low|medium|high|xhigh|max)(?:-effort)?$/, '')));
     expect(new Set(eligible(roles.orchestrators).map((item) => item.model.id))).toEqual(new Set(['fixture-model', 'dual']));
     expect(new Set(eligible(roles.executors).map((item) => item.model.id))).toEqual(new Set(['fixture-second', 'dual']));
     expect(roles.orchestrators[0]).toBe('official-planner');

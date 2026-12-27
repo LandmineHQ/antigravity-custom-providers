@@ -95,11 +95,13 @@ function serverFixture(source = vendorServer, defaults?: string, runtimeDirector
   > = {};
   const record = vi.fn();
   const startProxy = vi.fn().mockResolvedValue(61001);
+  const env: Record<string, string> = {};
   const sharedExports = {};
   if (defaults !== undefined) runInNewContext(defaults, { exports: sharedExports });
   runInNewContext(patched, {
     exports,
     record,
+    process: { env },
     __dirname: runtimeDirectory || path.join(os.tmpdir(), 'vendor-runtime', 'app.asar', 'dist'),
     require: (name: string) => {
       if (name === 'node:path') return path;
@@ -108,7 +110,7 @@ function serverFixture(source = vendorServer, defaults?: string, runtimeDirector
       return { startProxy };
     },
   });
-  return { exports, record, startProxy };
+  return { exports, record, startProxy, env };
 }
 
 describe('vendor runtime adapter', () => {
@@ -180,13 +182,18 @@ describe('vendor runtime adapter', () => {
     expect(result.args).not.toContain('--csrf_token');
     expect(result.args.join(' ')).not.toContain('fixture-csrf');
     expect(result.args.join(' ')).not.toContain('fixture-bridge-token');
-    expect(result.env).toEqual({ VENDOR_ENV: 'preserved', ANTIGRAVITY_SERVER_CSRF_TOKEN: 'fixture-csrf' });
+    expect(result.env).toEqual({
+      VENDOR_ENV: 'preserved',
+      ANTIGRAVITY_SERVER_CSRF_TOKEN: 'fixture-csrf',
+      AICODE_ENDPOINT_URL: 'http://localhost:61001/__aicode',
+    });
     expect(result.stdin).toBe('fixture-bridge-token');
   });
 
   it('leaves shared vendor endpoints intact for WSL, including after a local launch', async () => {
     const f = serverFixture(sharedLsServer, sharedLsDefaults);
     await f.exports.startLanguageServer(60123, 'csrf');
+    expect(f.env.AICODE_ENDPOINT_URL).toBe('http://localhost:61001/__aicode');
     f.startProxy.mockClear();
     const wsl = { distro: 'Ubuntu' };
     const result = await f.exports.startLanguageServer(60123, 'csrf', { wsl });
@@ -198,6 +205,8 @@ describe('vendor runtime adapter', () => {
     );
     expect(result.args).not.toContain('--inference_api_server_url');
     expect(result.args).toContain('--exit_on_stdin_close');
+    expect(result.env).not.toHaveProperty('AICODE_ENDPOINT_URL');
+    expect(f.env).not.toHaveProperty('AICODE_ENDPOINT_URL');
   });
 
   // 2.40 adds an optional HTTP listener port, so baseLsArgs returns two conditional spreads.
@@ -212,6 +221,21 @@ describe('vendor runtime adapter', () => {
     expect(result.args).toContain('--enable_sidecars');
     expect(result.args).not.toContain('--csrf_token');
     expect(result.args.join(' ')).not.toContain('fixture-csrf');
+    expect(result.env?.AICODE_ENDPOINT_URL).toBe('http://localhost:61001/__aicode');
+  });
+
+  it('clears AICODE_ENDPOINT_URL before vendor WSL host-env inspection runs', async () => {
+    const serverWithWslEnvRead = httpSharedLsServer.replace(
+      "const loginShellEnv = await Promise.resolve({ VENDOR_ENV: 'preserved' });",
+      "record('host-env', process.env.AICODE_ENDPOINT_URL); const loginShellEnv = await Promise.resolve({ VENDOR_ENV: 'preserved' });",
+    );
+    const f = serverFixture(serverWithWslEnvRead, httpSharedLsDefaults);
+    await f.exports.startLanguageServer(60123, 'csrf');
+    expect(f.record).toHaveBeenCalledWith('host-env', 'http://localhost:61001/__aicode');
+    f.record.mockClear();
+    const wslResult = await f.exports.startLanguageServer(60123, 'csrf', { wsl: { distro: 'Ubuntu' } });
+    expect(f.record).toHaveBeenCalledWith('host-env', undefined);
+    expect(wslResult.env).not.toHaveProperty('AICODE_ENDPOINT_URL');
   });
 
   it('inspects the 2.40 shared defaults without editing them or evaluating vendor code', () => {
@@ -446,6 +470,7 @@ describe('vendor runtime adapter', () => {
     f.startProxy.mockRejectedValue(error);
     await expect(f.exports.startLanguageServer(0, 'csrf')).rejects.toBe(error);
     expect(f.record).not.toHaveBeenCalled();
+    expect(f.env).not.toHaveProperty('AICODE_ENDPOINT_URL');
   });
 
   it('updates an existing inference endpoint once, preserving its vendor value in WSL mode', async () => {

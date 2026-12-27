@@ -384,4 +384,82 @@ describe('compaction across real proxy transports', () => {
     expect(fallback.compactionReasoningEffort).toBe('high');
     expect(fallback.thinkingBudget).toBe(16000);
   });
+
+  it.each(['openai', 'openai-responses', 'anthropic', 'google'] as const)(
+    'omits historical user images for a text-only model on requestType=checkpoint (%s)',
+    async (apiFormat) => {
+      const png = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGP4z8AAAAMBAQDJ/pLvAAAAAElFTkSuQmCC';
+      let captured: Record<string, unknown> | undefined;
+      const upstream = await serve(async (req, res) => {
+        captured = await readBody(req);
+        res.setHeader('Content-Type', 'application/json');
+        if (apiFormat === 'google') {
+          res.end(JSON.stringify({ candidates: [{ content: { role: 'model', parts: [{ text: 'Summary.' }] }, finishReason: 'STOP' }] }));
+        } else if (apiFormat === 'anthropic') {
+          res.end(JSON.stringify({
+            id: 'msg_1', type: 'message', role: 'assistant',
+            content: [{ type: 'text', text: 'Summary.' }], stop_reason: 'end_turn',
+          }));
+        } else if (apiFormat === 'openai-responses') {
+          res.end(JSON.stringify({
+            model: 'test-model', status: 'completed',
+            output: [{ type: 'message', role: 'assistant', content: [{ type: 'output_text', text: 'Summary.' }] }],
+          }));
+        } else {
+          openaiSuccess(res);
+        }
+      });
+      const config = model({ apiFormat, apiUrl: upstream });
+      const requestBody: GeminiBody = {
+        contents: [
+          {
+            role: 'user',
+            parts: [
+              { text: 'Look at this screenshot.' },
+              { inlineData: { mimeType: 'image/png', data: png } },
+            ],
+          },
+          { role: 'model', parts: [{ text: 'I see it.' }] },
+          { role: 'user', parts: [{ text: 'Continue the task.' }] },
+        ],
+      };
+      const proxyUrl = await serve((_req, res) => {
+        void runCustomModelRequest(res, config, requestBody, false, [config], false, 'request', 'checkpoint');
+      });
+      const response = await fetch(proxyUrl);
+      expect(response.status).toBe(200);
+      const serialized = JSON.stringify(captured);
+      expect(serialized).not.toContain(png);
+      expect(serialized).not.toContain('image_url');
+      expect(serialized).not.toContain('"type":"image"');
+      expect(serialized).toContain('Image omitted');
+      expect(serialized).toContain('Look at this screenshot.');
+      expect(serialized).toContain('Continue the task.');
+      // The caller's history is not mutated by the guard.
+      expect(JSON.stringify(requestBody)).toContain(png);
+    },
+  );
+
+  it('keeps historical user images on ordinary non-checkpoint requests', async () => {
+    const png = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGP4z8AAAAMBAQDJ/pLvAAAAAElFTkSuQmCC';
+    let captured: Record<string, unknown> | undefined;
+    const upstream = await serve(async (req, res) => {
+      captured = await readBody(req);
+      openaiSuccess(res);
+    });
+    const config = model({ apiUrl: upstream });
+    const requestBody: GeminiBody = {
+      contents: [
+        {
+          role: 'user',
+          parts: [{ text: 'Compare these.' }, { inlineData: { mimeType: 'image/png', data: png } }],
+        },
+      ],
+    };
+    const proxyUrl = await serve((_req, res) => {
+      void runCustomModelRequest(res, config, requestBody, false, [config], false, 'request', 'agent');
+    });
+    expect((await fetch(proxyUrl)).status).toBe(200);
+    expect(JSON.stringify(captured)).toContain(`data:image/png;base64,${png}`);
+  });
 });

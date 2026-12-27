@@ -32,6 +32,16 @@ export interface GeminiNestedFunctionResponse {
 export declare function omitUnsupportedToolImages<T extends {
     contents?: unknown[];
 }>(body: T, supportsImages: boolean): T;
+/**
+ * Automatic checkpoint/summarization requests replay the whole conversation, including
+ * historical user attachments. A text-only model rejects that request with HTTP 400
+ * forever because the user cannot easily remove images from an existing transcript.
+ * Replace direct user-message image parts with a text placeholder for this guard only;
+ * normal user turns keep their images via omitUnsupportedToolImages and the translators.
+ */
+export declare function omitUnsupportedUserImages<T extends {
+    contents?: unknown[];
+}>(body: T, supportsImages: boolean): T;
 export declare function nestedFunctionResponseParts(part: {
     functionResponse?: GeminiNestedFunctionResponse;
 }): GeminiImagePart[];

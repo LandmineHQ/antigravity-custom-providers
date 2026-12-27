@@ -256,20 +256,23 @@ describe('provider native effort catalog', () => {
     expect(result.variants.map((variant) => variant.effort)).toEqual(efforts);
   });
 
-  it.each(['low', 'medium', 'high', 'xhigh', 'max'])('keeps a model ID ending in -%s eligible without a declared effort', (suffix) => {
-    const config = fixture();
-    const model = config.providers.first.models[0];
-    model.id = `worker-${suffix}`;
-    model.reasoningEfforts = false;
-    model.nativeRoles = ['executor'];
-    delete model.defaultReasoningEffort;
-    const result = buildProviderNativeCatalog(config, identities(config));
-    expect(result.variants[0].catalogId).toBe(model.id);
-    expect(result.roles).toEqual({ orchestrators: [], executors: [family, model.id, 'worker'] });
-    expect(result.roles.executors).toContain(model.id.replace(/-(low|medium|high|xhigh|max)$/, ''));
-    expect(resolveProviderNativeVariant(result, family)).toBe(result.variants[0]);
-    expect(result.catalog).not.toHaveProperty('groupedModels');
-  });
+  it.each(['none', 'low', 'medium', 'high', 'xhigh', 'max', 'none-effort', 'medium-effort', 'max-effort'])(
+    'keeps a model ID ending in -%s eligible without a declared effort',
+    (suffix) => {
+      const config = fixture();
+      const model = config.providers.first.models[0];
+      model.id = `worker-${suffix}`;
+      model.reasoningEfforts = false;
+      model.nativeRoles = ['executor'];
+      delete model.defaultReasoningEffort;
+      const result = buildProviderNativeCatalog(config, identities(config));
+      expect(result.variants[0].catalogId).toBe(model.id);
+      expect(result.roles).toEqual({ orchestrators: [], executors: [family, model.id, 'worker'] });
+      expect(result.roles.executors).toContain(model.id.replace(/-(none|low|medium|high|xhigh|max)(?:-effort)?$/, ''));
+      expect(resolveProviderNativeVariant(result, family)).toBe(result.variants[0]);
+      expect(result.catalog).not.toHaveProperty('groupedModels');
+    },
+  );
 
   it('joins native metadata to readable variant IDs for free-form efforts and retains stable UUID routing', () => {
     const config = fixture();
@@ -297,7 +300,7 @@ describe('provider native effort catalog', () => {
       expect(member).toMatchObject({ familyId: family, modelRecordId: M1, effort, wireEffort: wire });
       expect(resolveProviderNativeVariant(result, `${family}-${effort}`)).toBe(member);
       expect(resolveProviderNativeVariant(result, `models/record-${M1}-${effort}`)).toBe(member);
-      expect(result.roles.orchestrators).toContain(catalogId.replace(/-(low|medium|high|xhigh|max)$/, ''));
+      expect(result.roles.orchestrators).toContain(catalogId.replace(/-(none|low|medium|high|xhigh|max)(?:-effort)?$/, ''));
     }
     expect(result.roles).toEqual({
       orchestrators: [family, 'worker-high', 'worker-high-budget', 'worker-high-deep_scan2'],
@@ -308,6 +311,8 @@ describe('provider native effort catalog', () => {
 
   it.each([
     { firstId: 'worker', secondId: 'worker-high', secondEfforts: false as const },
+    { firstId: 'worker', secondId: 'worker-none', secondEfforts: false as const },
+    { firstId: 'worker', secondId: 'worker-high-effort', secondEfforts: false as const },
     { firstId: 'worker-budget', secondId: 'worker', secondEfforts: { low: 'cheap', 'budget-high': 'deep' } },
   ])('keeps explicit roles isolated across normalized ID collisions ($firstId / $secondId)', ({ firstId, secondId, secondEfforts }) => {
     const config = fixture();
@@ -325,7 +330,7 @@ describe('provider native effort catalog', () => {
         expect(new Set(result.variants.map((variant) => variant.modelRecordId))).toEqual(new Set([M1, M2]));
         for (const role of ['orchestrators', 'executors'] as const) {
           const eligible = result.variants.filter((variant) =>
-            result.roles[role].includes(variant.catalogId.replace(/-(low|medium|high|xhigh|max)$/, '')),
+            result.roles[role].includes(variant.catalogId.replace(/-(none|low|medium|high|xhigh|max)(?:-effort)?$/, '')),
           );
           expect(new Set(eligible.map((variant) => variant.modelRecordId))).toEqual(new Set([optedIn]));
         }
@@ -499,7 +504,7 @@ describe('provider native effort catalog', () => {
     expect(resolveProviderNativeVariant(result, family)?.modelRecordId).toBe(M1);
     for (const role of ['orchestrators', 'executors'] as const) {
       const eligible = result.variants.filter((variant) =>
-        result.roles[role].includes(variant.catalogId.replace(/-(low|medium|high|xhigh|max)$/, '')),
+        result.roles[role].includes(variant.catalogId.replace(/-(none|low|medium|high|xhigh|max)(?:-effort)?$/, '')),
       );
       expect(eligible.map((variant) => variant.modelRecordId)).toEqual([M1]);
     }
@@ -647,7 +652,7 @@ describe('provider native effort catalog', () => {
     expect({ config, allocated, upstream }).toEqual(before);
   });
 
-  it.each(['gemini-pro-coordinator', 'gemini-pro-orchestrator', 'gemini-pro-orchestrator-fast'])(
+  it.each(['gemini-pro-coordinator', 'gemini-pro-orchestrator', 'gemini-pro-orchestrator-fast', 'gemini-flash-worker-agy'])(
     'keeps the reserved upstream ID %s out of native coordinator rows',
     (upstreamId) => {
       const config = fixture();
@@ -662,7 +667,8 @@ describe('provider native effort catalog', () => {
         expect(
           id === 'gemini-pro-coordinator' ||
             id === 'gemini-pro-orchestrator' ||
-            id.startsWith('gemini-pro-orchestrator-'),
+            id.startsWith('gemini-pro-orchestrator-') ||
+            id === 'gemini-flash-worker-agy',
         ).toBe(false);
         expect(resolveProviderNativeVariant(result, `${family}-${variant.effort}`)).toBe(variant);
         expect(variant.model.id).toBe(upstreamId);
@@ -675,6 +681,7 @@ describe('provider native effort catalog', () => {
     { upstreamId: 'gemini-pro', effort: 'orchestrator' },
     { upstreamId: 'gemini-pro', effort: 'orchestrator-fast' },
     { upstreamId: 'gemini', effort: 'pro-coordinator' },
+    { upstreamId: 'gemini-flash', effort: 'worker-agy' },
   ])('keeps free-form effort $effort from turning $upstreamId into a native coordinator row', ({ upstreamId, effort }) => {
     const config = fixture();
     const model = config.providers.first.models[0];
@@ -687,7 +694,12 @@ describe('provider native effort catalog', () => {
     expect(Object.keys(modelMap(result))).toEqual([`${base}-${effort}`, `${base}-low`]);
     for (const variant of result.variants) {
       const id = variant.catalogId;
-      expect(id === 'gemini-pro-coordinator' || id === 'gemini-pro-orchestrator' || id.startsWith('gemini-pro-orchestrator-')).toBe(false);
+      expect(
+        id === 'gemini-pro-coordinator' ||
+          id === 'gemini-pro-orchestrator' ||
+          id.startsWith('gemini-pro-orchestrator-') ||
+          id === 'gemini-flash-worker-agy',
+      ).toBe(false);
       expect(resolveProviderNativeVariant(result, `${family}-${variant.effort}`)).toBe(variant);
     }
   });

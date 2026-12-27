@@ -20,5 +20,5 @@ export declare function getProxyMetrics(): {
 };
 export declare function stopCustomRequests(): void;
 /** Retry only the selected model, and never replay after any model output was received. */
-export declare function runCustomModelRequest(res: http.ServerResponse, primary: CustomModel, originalBody: GeminiBody, isStream: boolean, allModels: CustomModel[], cloudEnvelope?: boolean, kind?: 'request' | 'generation-test'): Promise<void>;
+export declare function runCustomModelRequest(res: http.ServerResponse, primary: CustomModel, originalBody: GeminiBody, isStream: boolean, allModels: CustomModel[], cloudEnvelope?: boolean, kind?: 'request' | 'generation-test', requestType?: string): Promise<void>;
 //# sourceMappingURL=customRequest.d.ts.map

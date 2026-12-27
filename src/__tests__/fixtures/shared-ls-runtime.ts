@@ -32,7 +32,7 @@ async function startLanguageServer(port, csrf, options = {}) {
     if (hostBridgeUrl && hostBridgeToken) args.push('--host_bridge_url=' + hostBridgeUrl, '--read_host_bridge_token_from_stdin');
     if (headless) args.push('--headless');
     if (wsl) args.push('--exit_on_stdin_close');
-    const env = { ...loginShellEnv, ANTIGRAVITY_SERVER_CSRF_TOKEN: csrf };
+    const env = { ...(typeof process !== 'undefined' ? process.env : {}), ...loginShellEnv, ANTIGRAVITY_SERVER_CSRF_TOKEN: csrf };
     resolve({ args, wsl, env, stdin: hostBridgeToken });
   });
 }
@@ -73,7 +73,7 @@ async function startLanguageServer(port, csrf, options = {}) {
     if (hostBridgeUrl && hostBridgeToken) args.push('--host_bridge_url=' + hostBridgeUrl, '--read_host_bridge_token_from_stdin');
     if (headless) args.push('--headless');
     if (wsl) args.push('--exit_on_stdin_close');
-    const env = { ...loginShellEnv, ANTIGRAVITY_SERVER_CSRF_TOKEN: csrf };
+    const env = { ...(typeof process !== 'undefined' ? process.env : {}), ...loginShellEnv, ANTIGRAVITY_SERVER_CSRF_TOKEN: csrf };
     resolve({ args, wsl, env, stdin: hostBridgeToken });
   });
 }

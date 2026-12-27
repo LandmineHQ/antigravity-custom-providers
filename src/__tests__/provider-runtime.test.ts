@@ -261,17 +261,31 @@ describe('direct session provenance and exact model/effort reuse', () => {
 describe('internal request mapping and last-valid YAML', () => {
   it('automatically registers only confirmed auxiliary purposes as dynamic default rules', () => {
     const config = fixture(); config.routing.defaultTarget = target(); const instance = runtime(config);
-    expect(isKnownInternalRequestType('checkpoint')).toBe(true);
-    for (const requestType of ['chat', 'agent', 'plan', 'unknown']) {
+    expect(isKnownInternalRequestType('checkpoint')).toBe(false);
+    expect(isKnownInternalRequestType('context_check')).toBe(true);
+    for (const requestType of ['chat', 'agent', 'plan', 'checkpoint', 'unknown']) {
       expect(instance.resolve(['gemini-unknown'], { requestType })).toEqual({ kind: 'origin', source: 'unclassified' });
     }
     expect(instance.config.reload().config.routing.rules).toEqual([]);
-    const first = custom(instance.resolve(['models/gemini-aux'], { requestType: 'checkpoint' }));
+    const first = custom(instance.resolve(['models/gemini-aux'], { requestType: 'context_check' }));
     expect(first.source).toBe('internal-rule'); expect(first.model.externalModelName).toBe('upstream-original');
     expect(instance.config.reload().config.routing.rules).toEqual([{ sourceModel: 'gemini-aux', target: 'default' }]);
     const state = instance.config.snapshot(); instance.config.setDefaultTarget(plainTarget(), state.revision);
-    expect(custom(instance.resolve(['gemini-aux'], { requestType: 'checkpoint' })).model.externalModelName).toBe('second-model');
+    expect(custom(instance.resolve(['gemini-aux'], { requestType: 'context_check' })).model.externalModelName).toBe('second-model');
     expect(instance.config.reload().config.routing.rules).toHaveLength(1);
+  });
+
+  it('keeps checkpoint on the conversation model instead of hijacking it through routing defaults', () => {
+    const config = fixture(); config.routing.defaultTarget = plainTarget(); const instance = runtime(config);
+    instance.selectSession('custom-chat', 'chat', target(), null);
+    expect(instance.resolve(['gemini-4-neon-xhigh'], { requestType: 'checkpoint' }))
+      .toEqual({ kind: 'origin', source: 'unclassified' });
+    expect(instance.resolve(['gemini-4-neon-xhigh'], { requestType: 'checkpoint', explicitlySelectedNative: true }))
+      .toEqual({ kind: 'origin', source: 'explicit-native' });
+    const sessionCheckpoint = custom(instance.resolve(['gemini-4-neon-xhigh'], { requestType: 'checkpoint', sessionId: 'custom-chat' }));
+    expect(sessionCheckpoint.source).toBe('session');
+    expect(sessionCheckpoint.model.modelRecordId).toBe(MODEL);
+    expect(instance.config.reload().config.routing.rules).toEqual([]);
   });
 
   it('accepts additional host-verified internal provenance without treating session mirrors as internal targets', () => {
@@ -280,7 +294,7 @@ describe('internal request mapping and last-valid YAML', () => {
     const result = custom(instance.resolve(['official-agent-model'], { sessionId: 'session', requestType: 'agent', isInternal: true }));
     expect(result.source).toBe('internal-rule'); expect(result.model.modelRecordId).toBe(SECOND);
     expect(instance.config.reload().config.routing.rules).toEqual([{ sourceModel: 'official-agent-model', target: 'default' }]);
-    const auxiliary = custom(instance.resolve(['gemini-explicit'], { requestType: 'checkpoint', explicitlySelectedNative: true, isInternal: true }));
+    const auxiliary = custom(instance.resolve(['gemini-explicit'], { requestType: 'context_check', explicitlySelectedNative: true, isInternal: true }));
     expect(auxiliary.source).toBe('internal-rule'); expect(auxiliary.model.modelRecordId).toBe(SECOND);
   });
 
@@ -288,12 +302,12 @@ describe('internal request mapping and last-valid YAML', () => {
     const config = fixture(); config.routing.defaultTarget = plainTarget(); const instance = runtime(config);
     const source = variant(instance.nativeCatalog()).catalogId;
     instance.selectSession('active-chat', 'chat', target(), null);
-    const first = custom(instance.resolve([source], { requestType: 'checkpoint', sessionId: 'active-chat' }));
+    const first = custom(instance.resolve([source], { requestType: 'context_check', sessionId: 'active-chat' }));
     expect(first.source).toBe('internal-rule'); expect(first.model.modelRecordId).toBe(SECOND);
     const current = instance.config.reload();
     expect(current.config.routing.rules).toContainEqual({ sourceModel: source, target: 'default' });
     instance.config.setDefaultTarget('origin', current.revision);
-    expect(instance.resolve([source], { requestType: 'checkpoint', explicitlySelectedNative: true }))
+    expect(instance.resolve([source], { requestType: 'context_check', explicitlySelectedNative: true }))
       .toEqual({ kind: 'origin', source: 'internal-rule' });
     expect(instance.sessions.load('active-chat')!.selections.chat!.modelRecordId).toBe(MODEL);
   });
@@ -301,22 +315,22 @@ describe('internal request mapping and last-valid YAML', () => {
   it('uses explicit origin overrides and errors on dangling/disabled/missing-effort defaults without fallback', () => {
     const config = fixture(); config.routing.defaultTarget = target(UNKNOWN); config.routing.rules.push({ sourceModel: 'native-origin', target: 'origin' });
     const instance = runtime(config);
-    expect(instance.resolve(['native-origin'], { requestType: 'checkpoint' })).toEqual({ kind: 'origin', source: 'internal-rule' });
-    error(() => instance.resolve(['native-missing'], { requestType: 'checkpoint' }), /model/i);
+    expect(instance.resolve(['native-origin'], { requestType: 'context_check' })).toEqual({ kind: 'origin', source: 'internal-rule' });
+    error(() => instance.resolve(['native-missing'], { requestType: 'context_check' }), /model/i);
     config.routing.defaultTarget = { kind: 'model', providerRecordId: PROVIDER, modelRecordId: MODEL }; save(config);
-    error(() => instance.resolve(['native-missing'], { requestType: 'checkpoint' }), /effort/i);
+    error(() => instance.resolve(['native-missing'], { requestType: 'context_check' }), /effort/i);
     config.routing.defaultTarget = target(); config.providers.custom.enabled = false; save(config);
-    error(() => instance.resolve(['native-missing'], { requestType: 'checkpoint' }), /disabled/i);
+    error(() => instance.resolve(['native-missing'], { requestType: 'context_check' }), /disabled/i);
   });
 
   it('continues last-valid direct and internal routing when later YAML is invalid without overwriting it', () => {
     const config = fixture(); config.routing.defaultTarget = target(); const instance = runtime(config);
-    custom(instance.resolve(['native-existing'], { requestType: 'checkpoint' }));
+    custom(instance.resolve(['native-existing'], { requestType: 'context_check' }));
     const invalid = 'schemaVersion: 1\nproviders: [\nsecret-pasted-do-not-echo';
     fs.writeFileSync(instance.config.filename, invalid, 'utf8');
     expect(custom(instance.resolve([`custom-${MODEL}-high`])).model.reasoningEffortWire).toBe('wire-high');
-    expect(custom(instance.resolve(['native-existing'], { requestType: 'checkpoint' })).model.modelRecordId).toBe(MODEL);
-    expect(custom(instance.resolve(['native-new'], { requestType: 'checkpoint' })).model.modelRecordId).toBe(MODEL);
+    expect(custom(instance.resolve(['native-existing'], { requestType: 'context_check' })).model.modelRecordId).toBe(MODEL);
+    expect(custom(instance.resolve(['native-new'], { requestType: 'context_check' })).model.modelRecordId).toBe(MODEL);
     expect(instance.config.snapshot().status).toBe('stale');
     expect(fs.readFileSync(instance.config.filename, 'utf8')).toBe(invalid);
     expect(instance.config.snapshot().error).not.toContain('secret-pasted');
@@ -325,8 +339,8 @@ describe('internal request mapping and last-valid YAML', () => {
   it('does not guess internal requests from native or model-like names and rejects invalid source IDs safely', () => {
     const instance = runtime();
     expect(instance.resolve(['models/gemini-summary'])).toEqual({ kind: 'origin', source: 'unclassified' });
-    error(() => instance.resolve([], { requestType: 'checkpoint' }), /source model/i);
-    error(() => instance.resolve(['invalid model\nprivate-test-key'], { requestType: 'checkpoint' }), /source model/i);
+    error(() => instance.resolve([], { requestType: 'context_check' }), /source model/i);
+    error(() => instance.resolve(['invalid model\nprivate-test-key'], { requestType: 'context_check' }), /source model/i);
   });
 });
 
@@ -347,7 +361,7 @@ describe('descendant native policy', () => {
     // A published custom selector still resolves on its own instead of being replaced by the policy.
     expect(custom(instance.resolve([`custom-${MODEL}-high`], { descendant: true })).source).toBe('selector');
     // Auxiliary purposes keep their own mapping instead of the descendant policy.
-    expect(instance.resolve(['gemini-4-hydrogen-xhigh'], { requestType: 'checkpoint', descendant: true }))
+    expect(instance.resolve(['gemini-4-hydrogen-xhigh'], { requestType: 'context_check', descendant: true }))
       .toEqual({ kind: 'origin', source: 'internal-rule' });
   });
 
@@ -503,7 +517,7 @@ describe('runtime failure boundaries and persistence', () => {
     expect(refreshed.apiKey).toBe('new-env-key'); expect(refreshed.customHeaders).toEqual({});
   });
 
-  it.each(['checkpoint', 'context_check', 'generate_commit_message', 'agent_monitoring', 'antigravity_review'])(
+  it.each(['context_check', 'generate_commit_message', 'agent_monitoring', 'antigravity_review'])(
     'registers verified built-in auxiliary purpose %s and keeps direct mirrors isolated', (requestType) => {
       const instance = runtime(); instance.selectSession('session', 'chat', target(), null);
       expect(isKnownInternalRequestType(requestType)).toBe(true);

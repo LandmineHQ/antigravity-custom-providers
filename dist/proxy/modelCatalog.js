@@ -8,6 +8,7 @@ exports.fallbackModelDisplayName = fallbackModelDisplayName;
 exports.catalogDisplayNames = catalogDisplayNames;
 exports.nativeRoleCatalogId = nativeRoleCatalogId;
 exports.mergeOrchestratorModelRoles = mergeOrchestratorModelRoles;
+exports.mergeRemoteAgentModelOptions = mergeRemoteAgentModelOptions;
 exports.mergeCloudCodeCatalog = mergeCloudCodeCatalog;
 const node_crypto_1 = require("node:crypto");
 const slugPart = (value) => value
@@ -77,9 +78,9 @@ function catalogDisplayNames(models, upstream = {}) {
     }
     return labels;
 }
-/** Desktop 2.39 role menus strip this suffix from the complete published modelId. */
+/** Desktop 2.42 role menus strip this suffix from the complete published modelId. */
 function nativeRoleCatalogId(catalogId) {
-    return catalogId.replace(/-(low|medium|high|xhigh|max)$/, '');
+    return catalogId.replace(/-(none|low|medium|high|xhigh|max)(?:-effort)?$/, '');
 }
 /**
  * Experiment flag that moves the language server's Mendel source from Cloud Code
@@ -195,6 +196,115 @@ function mergeOrchestratorModelRoles(upstream, roles) {
         changed: true,
         routingPinned: routing.pinned,
         payload: { ...root, flags: routing.flags },
+    };
+}
+function addRemoteModelEnumKeys(keys, value) {
+    if (typeof value === 'string') {
+        const trimmed = value.trim();
+        if (!trimmed)
+            return;
+        keys.add(trimmed);
+        const named = /^MODEL_PLACEHOLDER_M(0|[1-9]\d*)$/.exec(trimmed);
+        if (named) {
+            keys.add(String(1000 + Number(named[1])));
+        }
+        else if (/^\d+$/.test(trimmed)) {
+            const numeric = Number(trimmed);
+            if (Number.isSafeInteger(numeric) && numeric >= 1000) {
+                keys.add(`MODEL_PLACEHOLDER_M${numeric - 1000}`);
+            }
+        }
+        return;
+    }
+    if (typeof value === 'number' && Number.isSafeInteger(value)) {
+        keys.add(String(value));
+        if (value >= 1000)
+            keys.add(`MODEL_PLACEHOLDER_M${value - 1000}`);
+    }
+}
+function canonicalRemoteModelEnum(seed) {
+    const id = typeof seed.placeholderId === 'string' ? seed.placeholderId.trim() : '';
+    if (id && id !== 'MODEL_UNSPECIFIED')
+        return id;
+    if (typeof seed.placeholderValue === 'number' && Number.isSafeInteger(seed.placeholderValue) && seed.placeholderValue > 0) {
+        return seed.placeholderValue >= 1000
+            ? `MODEL_PLACEHOLDER_M${seed.placeholderValue - 1000}`
+            : seed.placeholderValue;
+    }
+    return undefined;
+}
+/**
+ * Append custom model placeholder options to an AICode `remote:listAvailableModels`
+ * response without modifying existing remote entries, order, or companion fields.
+ *
+ * Standalone 2.42 builds `remoteCascadeModelConfigOverride` by whitelisting local
+ * `clientModelConfigs` against the enum values returned in top-level `models`.
+ */
+function mergeRemoteAgentModelOptions(upstream, entries) {
+    if (!entries.length)
+        return { changed: false, added: 0, payload: upstream };
+    if (!upstream || typeof upstream !== 'object' || Array.isArray(upstream)) {
+        return { changed: false, added: 0, payload: upstream };
+    }
+    const root = upstream;
+    if (root.models !== undefined && !Array.isArray(root.models)) {
+        return { changed: false, added: 0, payload: upstream };
+    }
+    // An unexpected error object must never be mistaken for an empty protojson response.
+    if (root.models === undefined && 'error' in root) {
+        return { changed: false, added: 0, payload: upstream };
+    }
+    const existing = Array.isArray(root.models) ? root.models : [];
+    const seenEnums = new Set();
+    const seenModelIds = new Set();
+    for (const item of existing) {
+        if (!item || typeof item !== 'object' || Array.isArray(item))
+            continue;
+        const entry = item;
+        addRemoteModelEnumKeys(seenEnums, entry.model);
+        for (const field of ['modelId', 'model_id']) {
+            if (typeof entry[field] === 'string' && entry[field])
+                seenModelIds.add(entry[field]);
+        }
+    }
+    const additions = [];
+    for (const seed of entries) {
+        const wireModel = canonicalRemoteModelEnum(seed);
+        if (wireModel === undefined)
+            continue;
+        const candidateKeys = new Set();
+        addRemoteModelEnumKeys(candidateKeys, wireModel);
+        addRemoteModelEnumKeys(candidateKeys, seed.placeholderValue);
+        let duplicate = false;
+        for (const key of candidateKeys) {
+            if (seenEnums.has(key)) {
+                duplicate = true;
+                break;
+            }
+        }
+        const modelId = typeof seed.modelId === 'string' ? seed.modelId.trim() : '';
+        if (duplicate || (modelId && seenModelIds.has(modelId)))
+            continue;
+        for (const key of candidateKeys)
+            seenEnums.add(key);
+        if (modelId)
+            seenModelIds.add(modelId);
+        const displayName = typeof seed.displayName === 'string' ? seed.displayName.trim() : '';
+        const description = typeof seed.description === 'string' ? seed.description.trim() : '';
+        additions.push({
+            model: wireModel,
+            ...(displayName ? { displayName } : {}),
+            ...(description ? { description } : {}),
+            isDefault: false,
+            ...(modelId ? { modelId } : {}),
+        });
+    }
+    if (!additions.length)
+        return { changed: false, added: 0, payload: upstream };
+    return {
+        changed: true,
+        added: additions.length,
+        payload: { ...root, models: [...existing, ...additions] },
     };
 }
 /** Preserve native metadata while advertising only configured custom models in every response shape. */

@@ -458,7 +458,11 @@ function patchLanguageServer(bytes, readVendorFile) {
     start: fn.body.getStart(tree) + 1,
     text:
       `\n    ${MARKER}\n    const ${LOCAL_URL} = ${hasOptions ? 'options.wsl ? undefined : ' : ''}` +
-      `'http://localhost:' + await require('./modelPatch/proxy').startProxy();\n`,
+      `'http://localhost:' + await require('./modelPatch/proxy').startProxy();\n` +
+      `    if (typeof process !== 'undefined' && process.env) {\n` +
+      `        if (${LOCAL_URL}) process.env.AICODE_ENDPOINT_URL = ${LOCAL_URL} + '/__aicode';\n` +
+      `        else delete process.env.AICODE_ENDPOINT_URL;\n` +
+      `    }\n`,
   });
   return applyEdits(file, source, edits);
 }

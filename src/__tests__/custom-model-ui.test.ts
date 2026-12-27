@@ -211,6 +211,82 @@ describe('provider manager preload integration', () => {
     expect(modal.document.querySelector('[data-testid="conversation-view"] #agy-provider-manager-host')).toBeNull();
   });
 
+  it('mounts on Antigravity 2.43+ split Models screen across locales and unmounts on Usage', async () => {
+    const f = await fixture({
+      html: `<div role="dialog" aria-label="设置" class="agy-dialog settings-modal-container">
+        <div data-testid="settings-sidebar">
+          <button type="button" data-testid="settings-nav-item-Models" aria-current="page"><span>模型</span></button>
+          <button type="button" data-testid="settings-nav-item-Usage"><span>用量</span></button>
+        </div>
+        <div data-testid="settings-main-scroller"><div class="grow w-full">
+          <div id="models-pane" style="display:block">
+            <div class="w-full h-full overflow-y-auto">
+              <div id="models-inner" class="p-6 flex flex-col gap-4 w-full max-w-2xl mx-auto">
+                <div class="flex flex-col gap-2"><div><div>
+                  <h2>模型</h2><div>配置模型选择和编排器路由。</div>
+                </div></div></div>
+                <div class="flex flex-col gap-8 w-full">
+                  <div class="space-y-2">
+                    <h3>模型选择</h3>
+                    <div id="models-orchestrator-mode" data-testid="orchestrator-mode"></div>
+                  </div>
+                </div>
+              </div>
+            </div>
+          </div>
+          <div id="usage-pane" style="display:none">
+            <div id="usage-inner" class="p-6 flex flex-col gap-4 w-full max-w-2xl mx-auto">
+              <h2>用量</h2>
+              <div data-testid="models-quota-section"><h3>模型额度</h3></div>
+            </div>
+          </div>
+        </div></div>
+      </div>`,
+      path: '/c/chat',
+    });
+    await f.ready();
+    const modelsInner = f.document.getElementById('models-inner')!;
+    const host = f.host()!;
+    expect(host.parentElement).toBe(modelsInner);
+    expect(modelsInner.lastElementChild).toBe(host);
+    expect(f.document.getElementById('usage-inner')!.querySelector('#agy-provider-manager-host')).toBeNull();
+
+    // Switching to Usage hides the Models pane and updates aria-current.
+    f.document.getElementById('models-pane')!.style.display = 'none';
+    f.document.getElementById('usage-pane')!.style.display = 'block';
+    f.document.querySelector('[data-testid="settings-nav-item-Models"]')!.removeAttribute('aria-current');
+    f.document.querySelector('[data-testid="settings-nav-item-Usage"]')!.setAttribute('aria-current', 'page');
+    await vi.waitFor(() => expect(f.host()).toBeNull());
+
+    // Switching back to Models remounts in the same NW column.
+    f.document.getElementById('usage-pane')!.style.display = 'none';
+    f.document.getElementById('models-pane')!.style.display = 'block';
+    f.document.querySelector('[data-testid="settings-nav-item-Usage"]')!.removeAttribute('aria-current');
+    f.document.querySelector('[data-testid="settings-nav-item-Models"]')!.setAttribute('aria-current', 'page');
+    await vi.waitFor(() => expect(f.host()?.parentElement).toBe(modelsInner));
+  });
+
+  it('mounts on /settings-standalone and sidebar-less Models screen with English "Models" heading', async () => {
+    const standalone = await fixture({
+      html: `<div data-testid="settings-main-scroller"><div class="grow w-full">
+        <div id="standalone-inner" class="p-6 flex flex-col gap-4 w-full max-w-2xl mx-auto">
+          <div><h2>Models</h2><div>Configure model selection and orchestrator routing.</div></div>
+          <div><div id="guidedModelSelection"></div></div>
+        </div>
+      </div></div>`,
+      path: '/settings-standalone',
+    });
+    await standalone.ready();
+    expect(standalone.host()?.parentElement).toBe(standalone.document.getElementById('standalone-inner'));
+
+    const mobile = await fixture({
+      html: `<div class="settings-modal-container"><div id="mobile-models"><h2>Models</h2></div></div>`,
+      path: '/c/chat',
+    });
+    await mobile.ready();
+    expect(mobile.host()?.parentElement).toBe(mobile.document.getElementById('mobile-models'));
+  });
+
   it.each(['div', 'section'])('mounts below all native content outside the %s title toolbar', async (headerTag) => {
     const f = await fixture({
       html: `<div role="dialog" aria-label="Settings"><h1>Settings</h1>

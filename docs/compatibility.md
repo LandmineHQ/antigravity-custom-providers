@@ -128,6 +128,50 @@ Synthetic ASAR fixtures pass check, deployment, reapplication and byte-identical
 restoration for this layout. The installed archive was not deployed in this
 check, and GUI behavior on 2.40.0 remains unverified.
 
+## Standalone 2.42 Remote Control and AICode endpoint forwarding
+
+Standalone 2.42.0 retains the 2.40 `baseLsArgs` / `dist/lsDefaults.js` startup
+layout and passes read-only runtime-hook preflight without changing the hook
+surface.
+
+Two additional behaviors introduced or surfaced in 2.42 affect custom models:
+
+- **Remote Control model whitelist**: the language server constructs
+  `remoteCascadeModelConfigOverride` by calling AICode's
+  `GET /v1alpha/remote:listAvailableModels` and disabling every local
+  `clientModelConfig` whose enum is absent from the response's top-level
+  `models` list (`tagDescription: "not available for remote agents"`). To keep
+  custom models enabled for Remote Control without misclassifying Cloud Code
+  requests inside `isAICodeRequestURL`, the local startup hook sets
+  `AICODE_ENDPOINT_URL=http://localhost:<proxy-port>/__aicode` for local
+  launches (and clears it before vendor WSL environment resolution). The proxy
+  forwards `/__aicode/*` to `https://aicode.googleapis.com` and appends active
+  custom model placeholders to `remote:listAvailableModels` responses while
+  streaming all other AICode paths through unchanged.
+- **Role suffix and reserved ID updates**: 2.42 expands the native role suffix
+  pattern to `/-(none|low|medium|high|xhigh|max)(?:-effort)?$/` and reserves
+  `gemini-flash-worker-agy` alongside the coordinator/orchestrator IDs; both
+  are reflected in catalog projection and role eligibility.
+- **Known vendor/runtime boundaries**:
+  - In 2.42, the Google-hosted Remote Control web host configuration (`wMc`)
+    leaves `remoteConversationCapabilities.orchestratorModels` disabled, so
+    Remote Control renders `Orchestrator (Neon)` and `Orchestrator (Carbon)` as
+    separate rows without the local desktop's collapsible Orchestrator submenu.
+    Because the remote page is hosted by Google and the addon does not modify
+    embedded web bundles or language-server binaries, this patch restores custom
+    models in Remote Control but cannot restore the collapsible Orchestrator
+    submenu on the hosted page.
+  - Because the language server derives its AICode gRPC dictation host from
+    `AICODE_ENDPOINT_URL` (`AICodeGRPCEndpoint`), redirecting that variable to
+    the local HTTP/1.1 proxy makes AICode gRPC voice dictation unavailable while
+    the patch is active.
+
+See the [2.42 investigation and adaptation notes](native-orchestrator-2.42.zh.md).
+Automated tests cover the startup env hook, WSL cleanup, `/__aicode` forwarding,
+`remote:listAvailableModels` injection, and 2.42 role/reserved-ID rules; live
+post-deploy Remote Control verification requires closing Antigravity, deploying,
+and restarting.
+
 ## Black screen after an update
 
 [Issue #1](https://github.com/vahapogut/antigravity-add-model/issues/1) reports
